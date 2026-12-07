@@ -2747,3 +2747,216 @@ class TestDuckDBResourceCleanup:
         assert set(glob.glob(pattern)) == before
         # DuckDB's default CWD spill directory must never be created.
         assert not (workdir / ".tmp").exists()
+
+
+# ---------------------------------------------------------------------------
+# Full diff as Parquet (generate_visualization_files)
+# ---------------------------------------------------------------------------
+
+_FULL_BASE_STOPS = (
+    "stop_id,stop_name,stop_lat,stop_lon\n"
+    "S1,One,45.0,-73.0\n"
+    "S2,Two,45.1,-73.1\n"
+    "S3,Three,45.2,-73.2\n"
+    "S4,,45.3,-73.3\n"
+)
+_FULL_NEW_STOPS = (
+    "stop_id,stop_name,stop_lat,stop_lon\n"
+    "S1,One,45.000,-73.0\n"  # numerically equal: not a change
+    "S2,Two renamed,45.1,-73.15\n"
+    "S4,Four,45.3,-73.3\n"
+    "S5,Five,45.4,-73.4\n"
+)
+_FULL_AGENCY = (
+    "agency_id,agency_name,agency_url,agency_timezone\nA,Agency,http://a,UTC\n"
+)
+# Every change in stops.txt, ordered as _full_diff_rows orders them.
+_FULL_STOPS_ROWS = [
+    ("added", None, 5, "S5", None, None, None),
+    ("deleted", 4, None, "S3", None, None, None),
+    ("modified", 3, 3, "S2", "stop_lon", "-73.1", "-73.15"),
+    ("modified", 3, 3, "S2", "stop_name", "Two", "Two renamed"),
+    ("modified", 5, 4, "S4", "stop_name", "", "Four"),
+]
+
+
+def _full_diff_feeds(tmp_path: Path) -> tuple[Path, Path]:
+    base = _write_feed_dir(
+        tmp_path,
+        "base",
+        {"stops.txt": _FULL_BASE_STOPS, "agency.txt": _FULL_AGENCY},
+    )
+    new = _write_feed_dir(
+        tmp_path,
+        "new",
+        {
+            "stops.txt": _FULL_NEW_STOPS,
+            "agency.txt": _FULL_AGENCY,  # unchanged
+            "routes.txt": "route_id,route_type\nR1,3\n",  # only in new
+        },
+    )
+    return base, new
+
+
+def _full_diff_rows(path: Path) -> list[tuple]:
+    import duckdb
+
+    with duckdb.connect() as con:
+        return con.execute(
+            "SELECT * FROM read_parquet(?) "
+            "ORDER BY change_type, base_line, new_line, field",
+            [str(path)],
+        ).fetchall()
+
+
+class TestFullDiffParquet:
+    """With generate_visualization_files, each file's full (uncapped) diff is
+    written to <output_dir>/diffs/<file stem>.parquet by both engines."""
+
+    @pytest.mark.parametrize("threshold", [None, 0], ids=["in_memory", "duckdb"])
+    @pytest.mark.parametrize("cap", [None, 0, 1])
+    def test_full_diff_whatever_the_cap(self, tmp_path: Path, threshold, cap):
+        from gtfs_diff.engine import run_diff
+
+        base, new = _full_diff_feeds(tmp_path)
+        out = tmp_path / "out"
+        run = run_diff(
+            base,
+            new,
+            row_changes_cap_per_file=cap,
+            id_matching=False,
+            large_file_threshold_bytes=threshold,
+            generate_visualization_files=True,
+            output_dir=out,
+        )
+
+        # The capped diff document is unchanged by the full diff.
+        rc = _get_file_diff(run.diff, "stops.txt").row_changes
+        kept = 0 if rc is None else len(rc.added) + len(rc.deleted) + len(rc.modified)
+        assert kept == {None: 4, 0: 0, 1: 1}[cap]
+
+        # Only files in both feeds with row changes; no staging file left.
+        assert sorted(p.name for p in (out / "diffs").iterdir()) == ["stops.parquet"]
+        assert _full_diff_rows(out / "diffs" / "stops.parquet") == _FULL_STOPS_ROWS
+
+    def test_columns(self, tmp_path: Path):
+        import duckdb
+
+        from gtfs_diff.engine import run_diff
+
+        base, new = _full_diff_feeds(tmp_path)
+        out = tmp_path / "out"
+        run_diff(
+            base,
+            new,
+            id_matching=False,
+            generate_visualization_files=True,
+            output_dir=out,
+        )
+        with duckdb.connect() as con:
+            described = con.execute(
+                "DESCRIBE SELECT * FROM read_parquet(?)",
+                [str(out / "diffs" / "stops.parquet")],
+            ).fetchall()
+        assert [(r[0], r[1]) for r in described] == [
+            ("change_type", "VARCHAR"),
+            ("base_line", "BIGINT"),
+            ("new_line", "BIGINT"),
+            ("stop_id", "VARCHAR"),
+            ("field", "VARCHAR"),
+            ("base_value", "VARCHAR"),
+            ("new_value", "VARCHAR"),
+        ]
+
+    @pytest.mark.parametrize("threshold", [None, 0], ids=["in_memory", "duckdb"])
+    def test_matched_ids_are_keyed_by_the_base_feed(self, tmp_path: Path, threshold):
+        """With ID matching, a row whose entity got a new ID is a modified row
+        under its base ID, as in the diff document, not added + deleted."""
+        from gtfs_diff.engine import run_diff
+        from tests.test_matching import BASE_TRIPS, _feed
+
+        renamed = _feed(
+            [("X1", "08"), ("X2", "09")],
+            route="R9",
+            sid="SV9",
+            stops=("N1", "N2"),
+            shape="SH9",
+        )
+        renamed["stops.txt"] = renamed["stops.txt"].replace("Second", "Second St")
+        base = _write_feed_dir(tmp_path, "base", _feed(BASE_TRIPS))
+        new = _write_feed_dir(tmp_path, "new", renamed)
+        out = tmp_path / "out"
+        run_diff(
+            base,
+            new,
+            large_file_threshold_bytes=threshold,
+            generate_visualization_files=True,
+            output_dir=out,
+        )
+
+        assert sorted(p.name for p in (out / "diffs").iterdir()) == ["stops.parquet"]
+        assert _full_diff_rows(out / "diffs" / "stops.parquet") == [
+            ("modified", 3, 3, "S2", "stop_name", "Second", "Second St"),
+        ]
+
+    @pytest.mark.parametrize("threshold", [None, 0], ids=["in_memory", "duckdb"])
+    def test_not_compared_file_has_no_full_diff(self, tmp_path: Path, threshold):
+        from gtfs_diff.engine import run_diff
+
+        base = _write_feed_dir(
+            tmp_path, "base", {"stops.txt": "stop_id,stop_name\nS1,A\nS1,B\n"}
+        )
+        new = _write_feed_dir(
+            tmp_path, "new", {"stops.txt": "stop_id,stop_name\nS1,A\nS2,C\n"}
+        )
+        out = tmp_path / "out"
+        run = run_diff(
+            base,
+            new,
+            id_matching=False,
+            large_file_threshold_bytes=threshold,
+            generate_visualization_files=True,
+            output_dir=out,
+        )
+
+        assert _get_file_summary(run.diff, "stops.txt").status == "not_compared"
+        assert not (out / "diffs").exists()
+
+    def test_nothing_written_without_the_flag(self, tmp_path: Path):
+        from gtfs_diff.engine import run_diff
+
+        base, new = _full_diff_feeds(tmp_path)
+        out = tmp_path / "out"
+        run_diff(base, new, id_matching=False, output_dir=out)
+        assert not out.exists()
+
+    @pytest.mark.parametrize("threshold", [None, 0], ids=["in_memory", "duckdb"])
+    def test_write_failure_does_not_fail_the_diff(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, threshold
+    ):
+        from gtfs_diff.diff import full_diff
+        from gtfs_diff.engine import run_diff
+
+        def fail(*_args):
+            raise OSError("disk full")
+
+        monkeypatch.setattr(full_diff, "_copy", fail)
+        base, new = _full_diff_feeds(tmp_path)
+        out = tmp_path / "out"
+        run = run_diff(
+            base,
+            new,
+            id_matching=False,
+            large_file_threshold_bytes=threshold,
+            generate_visualization_files=True,
+            output_dir=out,
+        )
+
+        stats = _get_file_diff(run.diff, "stops.txt").stats
+        assert (
+            stats.rows_added_count,
+            stats.rows_deleted_count,
+            stats.rows_modified_count,
+        ) == (1, 1, 2)
+        # Neither a partial Parquet file nor the staging file is left.
+        assert list((out / "diffs").iterdir()) == []

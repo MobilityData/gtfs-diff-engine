@@ -308,6 +308,12 @@ def run_diff(
         process_files = _processing_order(all_files)
         _trace(f"Found {len(all_files)} file(s) to process: {', '.join(process_files)}")
 
+        # Where each file's full (uncapped) diff is written as Parquet, for
+        # visualizing the diff; None writes nothing.
+        full_diff_dir = (
+            Path(output_dir) / "diffs" if generate_visualization_files else None
+        )
+
         # Files marked not_compared because their key values are unreliable —
         # regenerated identifiers (id_churn) or a missing required primary key.
         # Foreign-key columns pointing at these files are ignored in any
@@ -359,6 +365,7 @@ def run_diff(
                     else None
                 ),
                 keep=keep.get(file_name),
+                full_diff_dir=full_diff_dir,
             )
 
             # Record any not_compared file (id_churn or missing primary key) so

@@ -30,6 +30,7 @@ from ..models import (
     RowModified,
 )
 from ..tracing import _trace
+from .full_diff import FullDiffWriter
 from .helpers import (
     _assemble_modified_file_diff,
     _build_identifier_and_raw,
@@ -46,6 +47,8 @@ from .helpers import (
 )
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from ..matching import FileTranslation
 
 
@@ -70,8 +73,16 @@ def _diff_file(
     column_stats: bool = True,
     translation: FileTranslation | None = None,
     keep: set[tuple] | None = None,
+    full_diff_dir: Path | None = None,
 ) -> tuple[FileDiff, FileSummary]:
-    """Dispatch to the appropriate diff helper based on feed presence."""
+    """Dispatch to the appropriate diff helper based on feed presence.
+
+    With *full_diff_dir*, the full diff (every row change, whatever
+    *row_changes_cap*) of a file in both feeds is also written there as
+    Parquet.
+    """
+    # Files only in one feed get no full-diff Parquet: every row is added /
+    # deleted, which the feed's own Parquet (feeds/new/, feeds/base/) shows.
     if base_opener is None:
         assert new_opener is not None
         return _diff_file_added(file_name, new_opener)
@@ -91,7 +102,40 @@ def _diff_file(
         column_stats=column_stats,
         translation=translation,
         keep=keep,
+        full_diff_dir=full_diff_dir,
     )
+
+
+def _write_full_diff(
+    full_diff_dir: Path,
+    file_name: str,
+    pk_cols: list[str],
+    new_headers: list[str],
+    base_index: dict[tuple, tuple[int, str]],
+    new_index: dict[tuple, tuple[int, str]],
+    added_keys: set[tuple],
+    deleted_keys: set[tuple],
+    modified_candidates: list,
+) -> None:
+    """Write the in-memory engine's full diff of one file (see full_diff).
+    A failure is traced and does not fail the diff."""
+    try:
+        with FullDiffWriter(full_diff_dir, file_name, pk_cols) as writer:
+            # Base-side keys are as published; new-side ones may be translated
+            # to the base feed's IDs, so an added row's key is read from the row.
+            for key in sorted(deleted_keys, key=lambda k: base_index[k][0]):
+                writer.deleted(key, base_index[key][0])
+            for key in sorted(added_keys, key=lambda k: new_index[k][0]):
+                n_line, n_raw = new_index[key]
+                n_dict = _parse_raw_line(n_raw, new_headers)
+                writer.added((n_dict.get(c, "") for c in pk_cols), n_line)
+            for key, field_changes, b_line, n_line in sorted(
+                modified_candidates, key=lambda c: c[2]
+            ):
+                writer.modified(key, b_line, n_line, field_changes)
+            writer.write()
+    except Exception as exc:
+        _trace(f"  [{file_name}] could not write the full diff ({exc!r})")
 
 
 def _diff_file_added(
@@ -171,6 +215,7 @@ def _maybe_diff_modified_duckdb(
     column_stats: bool = True,
     translation: FileTranslation | None = None,
     keep: set[tuple] | None = None,
+    full_diff_dir: Path | None = None,
 ) -> tuple[FileDiff, FileSummary] | None:
     """Diff a modified file via DuckDB when it is large and eligible.
 
@@ -221,6 +266,7 @@ def _maybe_diff_modified_duckdb(
                 column_stats=column_stats,
                 translation=translation,
                 keep=keep,
+                full_diff_dir=full_diff_dir,
             )
     except Exception as exc:  # pragma: no cover - defensive fallback
         _trace(
@@ -313,11 +359,13 @@ def _diff_file_modified(
     column_stats: bool = True,
     translation: FileTranslation | None = None,
     keep: set[tuple] | None = None,
+    full_diff_dir: Path | None = None,
 ) -> tuple[FileDiff, FileSummary]:
     """Compute the diff for a file present in both feeds.
 
     With *translation*, new rows are keyed by the base feed's IDs of the
-    entities they were matched to.
+    entities they were matched to. With *full_diff_dir*, the full diff is also
+    written there as Parquet.
     """
     pk_def = get_primary_key(file_name)
     assert pk_def is not None  # caller guarantees supported files only
@@ -347,6 +395,7 @@ def _diff_file_modified(
         column_stats=column_stats,
         translation=translation,
         keep=keep,
+        full_diff_dir=full_diff_dir,
     )
     if duckdb_result is not None:
         return duckdb_result
@@ -456,6 +505,22 @@ def _diff_file_modified(
         f"deleted={true_deleted:,} "
         f"modified={true_modified:,}"
     )
+
+    # The full diff, before the cap below trims it (also with cap=0).
+    if full_diff_dir is not None and (
+        added_keys or deleted_keys or modified_candidates
+    ):
+        _write_full_diff(
+            full_diff_dir,
+            file_name,
+            pk_cols,
+            new_headers,
+            base_index,
+            new_index,
+            added_keys,
+            deleted_keys,
+            modified_candidates,
+        )
 
     # Determine row-changes output based on cap.
     # cap=0 means "summary counts only" — row_changes is omitted from the output

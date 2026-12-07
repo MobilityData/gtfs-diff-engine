@@ -88,6 +88,7 @@ def match_feeds(
     highlights: dict | None = None,
     trip_min_shared_stops: float = DEFAULT_TRIP_MIN_SHARED_STOPS,
     shape_tolerance_m: float = DEFAULT_SHAPE_TOLERANCE_M,
+    id_matching_dir: str | Path | None = None,
 ) -> MatchResult:
     """Match the entities of two feeds given ``{file name: path or URL}`` per side.
 
@@ -100,6 +101,9 @@ def match_feeds(
     With *highlights* (the keyword arguments of
     :func:`gtfs_diff.highlights.find_highlights`), it also has the notable
     highlights.
+    With *id_matching_dir*, every ID of each kind and how it was
+    matched is written there as Parquet (see ``MatcherBase.export_id_matching``);
+    if matching fails, the files written are removed.
     """
     import duckdb
 
@@ -123,6 +127,8 @@ def match_feeds(
         if highlights is not None:
             matcher.shape_moved_m = highlights["shape_moved_m"]
         matcher.shape_tolerance_m = shape_tolerance_m
+        if id_matching_dir is not None:
+            matcher.id_matching_dir = Path(id_matching_dir)
         matcher.run(shape_geometry)
         if highlights is not None:
             start = time.monotonic()
@@ -132,6 +138,9 @@ def match_feeds(
                 f"in {time.monotonic() - start:.1f}s"
             )
     except Exception:
+        # The diff then compares by ID: leave no ID matching behind.
+        for path in result.id_matching_files.values():
+            Path(path).unlink(missing_ok=True)
         result.close()
         raise
     finally:

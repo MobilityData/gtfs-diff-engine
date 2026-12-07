@@ -22,6 +22,44 @@ Each step only pairs what earlier steps left unpaired. Pairs are one to one.
 "Most of its matched trips" means each is the other's most frequent partner,
 with no tie.
 
+### Step names
+
+Each pair records the step that made it, under these exact names. They are the
+keys of `by_step` in the [matching summary](#matching-summary), the `how` of
+[each changed ID](#each-changed-id), and the `how` column of the
+[ID matching Parquet files](visualization_files.md#id_matching). Steps are
+listed in the order they run.
+
+| Entity | `how` | Pairs |
+|---|---|---|
+| agency | `same name` | the only agency with that `agency_name` (case ignored) on each side |
+| agency | `same id` | same `agency_id` |
+| stop | `same place` | nearest stop of the same `location_type` within 5 m, same name first; each new stop takes one old stop |
+| stop | `same id` | same `stop_id` |
+| trip | `exact days` | same stops and times, same route name and service dates |
+| trip | `weekly pattern` | same stops and times, same route name and weekdays |
+| trip | `no route name` | same stops and times, same weekdays, any route name; unique matches only |
+| trip | `no service days` | same stops and times, same route name, any days; unique matches only |
+| trip | `time shift <N> min` | same stops, times moved by at most N minutes. N is 5, 10, … and last `--trip-max-shift` itself: with the default 15, `time shift 5 min`, `time shift 10 min`, `time shift 15 min`; with 12, `time shift 5 min`, `time shift 10 min`, `time shift 12 min` |
+| trip | `most stops shared` | same route, days and direction, at least `--trip-min-shared-stops` of the stops in common |
+| trip | `same id` | same `trip_id`, route and direction, starting within `--trip-max-shift` |
+| route | `trip votes` | most of its matched trips |
+| route | `only route of name` | the only route with that agency, `route_type` and name on each side |
+| route | `same id` | same `route_id` |
+| service | `trip votes` | most of its matched trips |
+| service | `same id` | same `service_id` |
+| shape | `trip votes` | most of its matched trips |
+| shape | `only shape of route` | the only unpaired shape of a matched route and direction on each side |
+| shape | `identical points` | the same points: same ID first, then the only shape with those points on each side |
+| shape | `near points` | lines that stay within 30 m of each other, each the other's closest |
+| shape | `same id` | same `shape_id` |
+
+A step other than `same id` can pair two entities with the same ID: a trip
+paired by `exact days` usually kept its `trip_id`. Steps that need trips
+(`trip votes`, `only shape of route`) only run when both feeds have
+`trips.txt` and `stop_times.txt`; trip steps 2 and 3 only run when enabled
+(see [Trips](#trips)).
+
 A kind whose file is missing from either feed is compared by ID. Without
 `stops.txt`, trips compare their stops by ID. If matching fails, the whole diff
 falls back to IDs.
@@ -73,7 +111,7 @@ How each kind was matched, kept out of the diff JSON:
 
 | Where | |
 |---|---|
-| CLI | Next to the diff: `diff.json` gives `diff.matching.json` |
+| CLI | In `--output-dir`, named after the diff: `diff.json` gives `diff.matching.json` |
 | Python | `run_diff(...).matching` |
 | HTML report | The **ID matching** tab |
 

@@ -47,6 +47,10 @@ from ..models import (
     UnsupportedFile,
 )
 from ..tracing import _trace
+from ..visualization import (
+    generate_visualization_files as write_visualization_files,
+)
+from ..visualization.feeds import FEEDS_DIR
 from .files import DEFAULT_LARGE_FILE_THRESHOLD_BYTES, _diff_file
 from .helpers import (
     _processing_order,
@@ -54,6 +58,26 @@ from .helpers import (
 
 # Changed IDs kept per matching step, for the report to list.
 ID_EXAMPLES_PER_STEP = 100
+
+# Folders of output_dir for visualizing the diff (see
+# docs/visualization_files.md): each file's full diff, and each matched
+# entity's IDs.
+FULL_DIFF_DIR = "diffs"
+ID_MATCHING_DIR = "id_matching"
+
+
+def _clear_parquet_files(folder: Path) -> None:
+    """Remove the Parquet files directly in *folder*, which an earlier run
+    wrote. Other files and subfolders are kept. A failure is traced and does
+    not fail the diff."""
+    if not folder.is_dir():
+        return
+    for path in folder.glob("*.parquet"):
+        try:
+            if not path.is_dir():
+                path.unlink()
+        except OSError as exc:
+            _trace(f"  could not remove {path} ({exc!r})")
 
 
 def _read_schema_version() -> str:
@@ -220,6 +244,8 @@ def run_diff(
     highlight_shape_moved_m: float = DEFAULT_SHAPE_MOVED_M,
     highlight_fare_changed_pct: float = DEFAULT_FARE_CHANGED_PCT,
     shape_tolerance_m: float = DEFAULT_SHAPE_TOLERANCE_M,
+    generate_visualization_files: bool = False,
+    output_dir: str | Path = "output",
 ) -> DiffRun:
     """:func:`diff_feeds`, also returning what the diff document leaves out.
 
@@ -229,7 +255,12 @@ def run_diff(
     *highlight_shape_moved_m* metres, and fares whose price changed by at least
     *highlight_fare_changed_pct* percent. Shapes whose old and new lines stay
     within *shape_tolerance_m* of each other are unchanged. With
-    *shape_geometry*, the run also has every changed shape's points.
+    *shape_geometry*, the run also has every changed shape's points. With
+    *generate_visualization_files*, files for visualizing the diff are written
+    under *output_dir* (default: ``output``): both feeds as Parquet in
+    ``feeds/base/`` and ``feeds/new/``, each file's full diff in ``diffs/``
+    and, with *id_matching*, each matched entity's IDs in ``id_matching/``. A
+    failure there is traced and does not fail the diff.
     """
     started = time.monotonic()
     now = datetime.now(timezone.utc)
@@ -262,6 +293,7 @@ def run_diff(
         "highlight_stop_moved_m": highlight_stop_moved_m,
         "highlight_shape_moved_m": highlight_shape_moved_m,
         "highlight_fare_changed_pct": highlight_fare_changed_pct,
+        "generate_visualization_files": generate_visualization_files,
     }
     highlight_settings = {
         "as_of": as_of or date.today(),
@@ -269,6 +301,23 @@ def run_diff(
         "shape_moved_m": highlight_shape_moved_m,
         "fare_changed_pct": highlight_fare_changed_pct,
     }
+
+    # Where, for visualizing the diff, each file's full (uncapped) diff and each
+    # matched entity's IDs are written as Parquet; None writes nothing. The
+    # Parquet files earlier runs left in these folders and the feeds' are
+    # removed first, so none is mixed with this run's. Nothing else is touched.
+    full_diff_dir = id_matching_dir = None
+    if generate_visualization_files:
+        full_diff_dir = Path(output_dir) / FULL_DIFF_DIR
+        id_matching_dir = Path(output_dir) / ID_MATCHING_DIR
+        feeds_dir = Path(output_dir) / FEEDS_DIR
+        for folder in (
+            full_diff_dir,
+            id_matching_dir,
+            feeds_dir / "base",
+            feeds_dir / "new",
+        ):
+            _clear_parquet_files(folder)
 
     with (
         _open_feed(base_path, files) as base_handle,
@@ -285,6 +334,7 @@ def run_diff(
                 highlight_settings,
                 trip_min_shared_stops,
                 shape_tolerance_m,
+                id_matching_dir,
             )
             if match is not None:
                 cleanup.callback(match.close)
@@ -349,6 +399,7 @@ def run_diff(
                     else None
                 ),
                 keep=keep.get(file_name),
+                full_diff_dir=full_diff_dir,
             )
 
             # Record any not_compared file (id_churn or missing primary key) so
@@ -380,6 +431,13 @@ def run_diff(
 
         new_identifiers = _take_new_identifiers(file_diffs)
         id_matches = _explain(match, new_identifiers) if match else {}
+
+        # Runs while the feeds and the match are still open, so it can read them.
+        if generate_visualization_files:
+            try:
+                write_visualization_files(base_handle, new_handle, Path(output_dir))
+            except Exception as exc:
+                _trace(f"  could not generate visualization files ({exc!r})")
 
     # Restore a deterministic, file-name-sorted output order (independent of the
     # dependency-driven processing order).
@@ -502,6 +560,7 @@ def _run_matching(
     highlights: dict,
     trip_min_shared_stops: float,
     shape_tolerance_m: float,
+    id_matching_dir: Path | None = None,
 ) -> tuple[MatchResult | None, dict]:
     """Match entities across the feeds; on failure, diff by ID and say why."""
     from .duckdb_backend import _resolve_spill_base
@@ -530,6 +589,7 @@ def _run_matching(
                 highlights=highlights,
                 trip_min_shared_stops=trip_min_shared_stops,
                 shape_tolerance_m=shape_tolerance_m,
+                id_matching_dir=id_matching_dir,
             )
     except Exception as exc:
         _trace(f"  matching failed ({exc!r}) — diffing by ID")

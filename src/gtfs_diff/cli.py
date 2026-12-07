@@ -52,7 +52,17 @@ def _check_cap(value: int | None) -> int | None:
     "-o",
     type=click.Path(path_type=Path),
     default=None,
-    help="Write JSON output to FILE instead of stdout.",
+    help=(
+        "Write the JSON to FILE in --output-dir instead of stdout. FILE is a "
+        "name inside --output-dir."
+    ),
+)
+@click.option(
+    "--output-dir",
+    type=click.Path(path_type=Path, file_okay=False),
+    default=Path("output"),
+    show_default=True,
+    help=("Folder for every file the run writes"),
 )
 @click.option(
     "--cap",
@@ -131,9 +141,8 @@ def _check_cap(value: int | None) -> int | None:
     help=(
         "Match agencies, stops, routes, services, trips and shapes by content "
         "before comparing rows, so renamed or regenerated IDs are diffed as the "
-        "same entity (default: on). Writes how each kind was matched next to "
-        "--output with a .matching.json suffix, or to gtfs-diff.matching.json "
-        "when printing to stdout. See docs/id_matching.md."
+        "same entity (default: on). Writes how each kind was matched to "
+        "<output name>.matching.json in --output-dir. See docs/id_matching.md."
     ),
 )
 @click.option(
@@ -230,10 +239,7 @@ def _check_cap(value: int | None) -> int | None:
     "html_path",
     type=click.Path(path_type=Path),
     default=None,
-    help=(
-        "Where to write the HTML report. Default: next to --output with an "
-        ".html suffix, or gtfs-diff.html when printing to stdout."
-    ),
+    help=("Name of the HTML report in --output-dir. Default: <output name>.html."),
 )
 @click.option(
     "--no-html", is_flag=True, default=False, help="Do not write the HTML report."
@@ -249,11 +255,21 @@ def _check_cap(value: int | None) -> int | None:
         "Applied on top of --cap."
     ),
 )
+@click.option(
+    "--generate-visualization-files",
+    is_flag=True,
+    default=False,
+    help=(
+        "After the diff, also generate visualization files in --output-dir. "
+        "Off by default."
+    ),
+)
 def main(
     base_feed: str,
     new_feed: str,
     files: str | None,
     output: Path | None,
+    output_dir: Path,
     cap: int | None,
     pretty: bool,
     base_downloaded_at: str | None,
@@ -276,6 +292,7 @@ def main(
     html_path: Path | None,
     no_html: bool,
     html_cap: int,
+    generate_visualization_files: bool,
 ) -> None:
     """Compare two GTFS feeds and output a JSON diff.
 
@@ -293,6 +310,20 @@ def main(
             err=True,
         )
         sys.exit(1)
+
+    # Every file goes in output_dir; --output and --html only name files in it.
+    for option, path in (("--output", output), ("--html", html_path)):
+        if path is not None and (path.is_absolute() or ".." in path.parts):
+            click.echo(
+                f"Error: {option} names a file inside --output-dir; "
+                "set the folder with --output-dir.",
+                err=True,
+            )
+            sys.exit(1)
+    if output is not None:
+        output = output_dir / output
+    if html_path is not None:
+        html_path = output_dir / html_path
 
     base_is_url = _is_url(base_feed)
     new_is_url = _is_url(new_feed)
@@ -346,6 +377,8 @@ def main(
             highlight_shape_moved_m=highlight_shape_moved_m,
             highlight_fare_changed_pct=highlight_fare_changed_pct,
             shape_tolerance_m=shape_tolerance_m,
+            generate_visualization_files=generate_visualization_files,
+            output_dir=output_dir,
         )
     except Exception as exc:
         click.echo(f"Error: {exc}", err=True)
@@ -368,7 +401,7 @@ def main(
         found = sum(result.highlights.model_dump(mode="json")["counts"].values())
         click.echo(f"{found} notable highlights", err=True)
 
-    stem = output.with_suffix("") if output is not None else Path("gtfs-diff")
+    stem = output.with_suffix("") if output is not None else output_dir / "gtfs-diff"
     try:
         if not no_html:
             path = html_path or stem.with_name(stem.name + ".html")

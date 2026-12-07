@@ -660,7 +660,9 @@ class TestCli:
         base, new = _zips(tmp_path, _feed(BASE_TRIPS), _feed([("X1", "08")]))
         out = tmp_path / "out" / "diff.json"
         out.parent.mkdir()
-        result = CliRunner().invoke(main, [str(base), str(new), "-o", str(out)])
+        result = CliRunner().invoke(
+            main, [str(base), str(new), "--output-dir", str(out.parent), "-o", out.name]
+        )
         assert result.exit_code == 0, result.output
         assert (out.parent / "diff.html").exists()
         assert "id_matching" not in json.loads(out.read_text())
@@ -671,7 +673,16 @@ class TestCli:
         base, new = _zips(tmp_path, _feed(BASE_TRIPS), _feed(BASE_TRIPS))
         out = tmp_path / "diff.json"
         result = CliRunner().invoke(
-            main, [str(base), str(new), "-o", str(out), "--no-id-matching"]
+            main,
+            [
+                str(base),
+                str(new),
+                "--output-dir",
+                str(out.parent),
+                "-o",
+                out.name,
+                "--no-id-matching",
+            ],
         )
         assert result.exit_code == 0, result.output
         assert not (tmp_path / "diff.matching.json").exists()
@@ -679,7 +690,9 @@ class TestCli:
     def test_missing_output_folder_is_created(self, tmp_path: Path):
         base, new = _zips(tmp_path, _feed(BASE_TRIPS), _feed(BASE_TRIPS))
         out = tmp_path / "not" / "there" / "diff.json"
-        result = CliRunner().invoke(main, [str(base), str(new), "-o", str(out)])
+        result = CliRunner().invoke(
+            main, [str(base), str(new), "--output-dir", str(out.parent), "-o", out.name]
+        )
         assert result.exit_code == 0, result.output
         assert out.exists() and out.with_suffix(".html").exists()
 
@@ -687,7 +700,16 @@ class TestCli:
         base, new = _zips(tmp_path, _feed(BASE_TRIPS), _feed([("X1", "08")]))
         out = tmp_path / "diff.json"
         result = CliRunner().invoke(
-            main, [str(base), str(new), "-o", str(out), "--no-html"]
+            main,
+            [
+                str(base),
+                str(new),
+                "--output-dir",
+                str(out.parent),
+                "-o",
+                out.name,
+                "--no-html",
+            ],
         )
         assert result.exit_code == 0, result.output
         assert not (tmp_path / "diff.html").exists()
@@ -698,7 +720,16 @@ class TestCli:
         )
         out = tmp_path / "diff.json"
         result = CliRunner().invoke(
-            main, [str(base), str(new), "-o", str(out), "--shape-geometry"]
+            main,
+            [
+                str(base),
+                str(new),
+                "--output-dir",
+                str(out.parent),
+                "-o",
+                out.name,
+                "--shape-geometry",
+            ],
         )
         assert result.exit_code == 0, result.output
         assert list(tmp_path.glob("*.geojson")) == []
@@ -712,7 +743,7 @@ class TestCli:
         base, new = _zips(tmp_path, _feed(BASE_TRIPS), _feed(BASE_TRIPS))
         result = CliRunner().invoke(main, [str(base), str(new), "--html", "r.html"])
         assert result.exit_code == 0, result.output
-        assert (tmp_path / "r.html").exists()
+        assert (tmp_path / "output" / "r.html").exists()
 
     def test_shape_geometry_needs_matching(self, tmp_path: Path):
         base, new = _zips(tmp_path, _feed(BASE_TRIPS), _feed(BASE_TRIPS))
@@ -1079,7 +1110,17 @@ class TestNotableHighlights:
         )
         out = tmp_path / "diff.json"
         result = CliRunner().invoke(
-            main, [str(base), str(new), "-o", str(out), "--as-of", "2026-01-01"]
+            main,
+            [
+                str(base),
+                str(new),
+                "--output-dir",
+                str(out.parent),
+                "-o",
+                out.name,
+                "--as-of",
+                "2026-01-01",
+            ],
         )
         assert result.exit_code == 0, result.output
         assert not (tmp_path / "diff.highlights.json").exists()
@@ -1309,3 +1350,136 @@ class TestNotableHighlights:
         ]
         assert h["details"]["fields"] == {"pathways.txt": ["traversal_time"]}
         assert h["files"] == ["pathways.txt"]
+
+
+class TestIdMatchingParquet:
+    """With generate_visualization_files, every ID of each matched entity and
+    how it was matched is written to <output_dir>/id_matching/<file>.parquet."""
+
+    def _feeds(self, tmp_path: Path) -> tuple[Path, Path]:
+        """Every ID regenerated, plus a stop only in base and one only in new."""
+        base = _feed(BASE_TRIPS)
+        base["stops.txt"] += "S7,Gone,47.0,-75.0\n"
+        new = _feed(
+            [("X1", "08"), ("X2", "09")],
+            route="R9",
+            sid="SV9",
+            stops=("N1", "N2"),
+            shape="SH9",
+        )
+        new["stops.txt"] += "N9,Ninth,46.0,-74.0\n"
+        return _zips(tmp_path, base, new)
+
+    @staticmethod
+    def _rows(path: Path) -> tuple[list[str], list[tuple]]:
+        import duckdb
+
+        with duckdb.connect() as con:
+            cur = con.execute("SELECT * FROM read_parquet(?)", [str(path)])
+            return [d[0] for d in cur.description], cur.fetchall()
+
+    def test_every_id_and_how_it_was_matched(self, tmp_path: Path):
+        out = tmp_path / "out"
+        run_diff(
+            *self._feeds(tmp_path), generate_visualization_files=True, output_dir=out
+        )
+
+        folder = out / "id_matching"
+        assert sorted(p.name for p in folder.iterdir()) == [
+            "agency.parquet",
+            "calendar.parquet",
+            "routes.parquet",
+            "shapes.parquet",
+            "stops.parquet",
+            "trips.parquet",
+        ]
+        assert self._rows(folder / "stops.parquet") == (
+            ["old_id", "new_id", "status", "how", "meters", "same_name"],
+            [
+                ("S7", None, "base_only", None, None, None),
+                ("S1", "N1", "new_id", "same place", 0.0, True),
+                ("S2", "N2", "new_id", "same place", 0.0, True),
+                (None, "N9", "new_only", None, None, None),
+            ],
+        )
+        columns, rows = self._rows(folder / "trips.parquet")
+        assert columns[:4] == ["old_id", "new_id", "status", "how"]
+        assert [r[:4] for r in rows] == [
+            ("T1", "X1", "new_id", "exact days"),
+            ("T2", "X2", "new_id", "exact days"),
+        ]
+        assert self._rows(folder / "agency.parquet") == (
+            ["old_id", "new_id", "status", "how"],
+            [("A", "A", "same_id", "same name")],
+        )
+        assert self._rows(folder / "routes.parquet")[1] == [
+            ("R1", "R9", "new_id", "trip votes", 2)
+        ]
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [{}, {"id_matching": False, "generate_visualization_files": True}],
+        ids=["flag_off", "id_matching_off"],
+    )
+    def test_not_written(self, tmp_path: Path, kwargs):
+        out = tmp_path / "out"
+        run_diff(*self._feeds(tmp_path), output_dir=out, **kwargs)
+        assert not (out / "id_matching").exists()
+
+    def test_write_failure_does_not_fail_matching(self, tmp_path: Path):
+        out = tmp_path / "out"
+        out.mkdir()
+        (out / "id_matching").write_text("not a folder")
+
+        run = run_diff(
+            *self._feeds(tmp_path), generate_visualization_files=True, output_dir=out
+        )
+
+        assert "error" not in run.matching
+        assert run.matching["entities"]["trip"]["matched_new_id"] == 2
+        # Only the extra stops differ: the renamed IDs were still paired.
+        assert [fd.file_name for fd in run.diff.file_diffs] == ["stops.txt"]
+
+    def test_matching_failure_removes_what_was_written(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        from gtfs_diff.matching import _Matcher
+
+        def fail(*_args):
+            raise RuntimeError("boom")
+
+        # Shapes are matched last, after every other kind was written.
+        monkeypatch.setattr(_Matcher, "match_shapes", fail)
+        out = tmp_path / "out"
+        run = run_diff(
+            *self._feeds(tmp_path), generate_visualization_files=True, output_dir=out
+        )
+
+        assert run.matching == {"error": "boom"}
+        assert list((out / "id_matching").iterdir()) == []
+
+    def test_earlier_runs_parquet_files_are_removed(self, tmp_path: Path):
+        out = tmp_path / "out"
+        folders = ("diffs", "id_matching", "feeds/base", "feeds/new")
+        for folder in folders:
+            (out / folder / "nested").mkdir(parents=True)
+            (out / folder / "nested" / "keep.parquet").write_text("not ours")
+            (out / folder / "stale.parquet").write_text("from an earlier run")
+            (out / folder / "notes.txt").write_text("not ours")
+        (out / "feeds" / "other").mkdir()
+        (out / "keep.parquet").write_text("not ours")
+
+        run_diff(
+            *self._feeds(tmp_path), generate_visualization_files=True, output_dir=out
+        )
+
+        assert sorted(p.name for p in (out / "diffs").glob("*.parquet")) == [
+            "stops.parquet"
+        ]
+        for folder in folders:
+            assert not (out / folder / "stale.parquet").exists()
+            assert (out / folder / "notes.txt").read_text() == "not ours"
+            assert (out / folder / "nested" / "keep.parquet").read_text() == "not ours"
+        assert (out / "feeds" / "other").is_dir()
+        assert (out / "feeds" / "base" / "stops.parquet").exists()
+        assert (out / "keep.parquet").read_text() == "not ours"

@@ -1,8 +1,9 @@
 # HTML report
 
-The CLI writes an HTML report next to the JSON: `diff.json` gives `diff.html`.
-Without `-o`, it is `gtfs-diff.html`. `--html PATH` picks another path;
-`--no-html` skips it.
+The CLI writes an HTML report in `--output-dir` (default `output/`), named
+after the JSON: `-o diff.json` gives `diff.html`, and without `-o` it is
+`gtfs-diff.html`. `--html NAME` picks another name in that folder; `--no-html`
+skips it.
 
 From Python:
 

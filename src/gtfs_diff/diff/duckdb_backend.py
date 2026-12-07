@@ -46,6 +46,7 @@ from ..models import (
     RowModified,
 )
 from ..tracing import _trace
+from .full_diff import FullDiffWriter, sql_unmatched
 from .helpers import (
     _assemble_modified_file_diff,
     _build_identifier_and_raw,
@@ -62,6 +63,8 @@ from .helpers import (
 )
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from ..matching import FileTranslation
 
 # Read modest batches when streaming candidate rows so memory stays bounded
@@ -221,11 +224,13 @@ def diff_modified_duckdb(
     column_stats: bool = True,
     translation: FileTranslation | None = None,
     keep: set[tuple] | None = None,
+    full_diff_dir: Path | None = None,
 ) -> tuple[FileDiff, FileSummary]:
     """Compute the "modified" diff for a large file using DuckDB.
 
     Rows whose key is in *keep* (behind notable highlights) are kept first
-    when the cap trims the row changes.
+    when the cap trims the row changes. With *full_diff_dir*, the full diff
+    is also written there as Parquet.
 
     The caller (``gtfs_diff.diff.files``) guarantees the file exists in both feeds
     and that *pk_cols* is an explicit primary key fully present in both headers.
@@ -249,6 +254,7 @@ def diff_modified_duckdb(
     # _resolve_spill_base); None falls back to the system temp dir.
     spill_dir = tempfile.mkdtemp(prefix="gtfs_duckdb_", dir=_resolve_spill_base())
     con = None
+    writer: FullDiffWriter | None = None
     try:
         con = duckdb.connect()
         con.execute("SET preserve_insertion_order=true")
@@ -357,6 +363,12 @@ def diff_modified_duckdb(
         deleted_rows: list[RowDeleted] = []
         modified_rows: list[RowModified] = []
 
+        if full_diff_dir is not None:
+            try:
+                writer = FullDiffWriter(full_diff_dir, file_name, pk_cols)
+            except Exception as exc:
+                _trace(f"  [{file_name}] could not write the full diff ({exc!r})")
+
         # --- Modified: SQL pre-filters to raw-different rows; Python decides. ---
         true_modified, candidates, column_mod_counts, idx = _scan_modified(
             con,
@@ -369,7 +381,20 @@ def diff_modified_duckdb(
             nk=nk,
             translation=translation,
             keep=keep,
+            writer=writer,
         )
+
+        # The full diff, before the cap below trims it (also with cap=0):
+        # modified rows staged by _scan_modified, added and deleted rows
+        # copied straight from the tables so they never come into Python.
+        if writer is not None and (true_added or true_deleted or true_modified):
+            writer.write(
+                con,
+                extra=[
+                    sql_unmatched("added", pk_cols, pk_join),
+                    sql_unmatched("deleted", pk_cols, pk_join),
+                ],
+            )
 
         if include_row_changes:
             added_limit, deleted_limit, modified_limit = _split_row_changes_cap(
@@ -433,6 +458,8 @@ def diff_modified_duckdb(
                 con.execute("DROP TABLE IF EXISTS new_t")
             con.close()
         shutil.rmtree(spill_dir, ignore_errors=True)
+        if writer is not None:
+            writer.close()
 
     _trace(
         f"  [{file_name}] (duckdb) row diff summary — "
@@ -472,6 +499,7 @@ def _scan_modified(
     nk: dict[str, str] | None = None,
     translation: FileTranslation | None = None,
     keep: set[tuple] | None = None,
+    writer: FullDiffWriter | None = None,
 ) -> tuple[int, list[tuple], dict[str, int], dict[str, int]]:
     """Stream raw-different common rows; apply ``_values_differ`` as final arbiter.
 
@@ -540,6 +568,16 @@ def _scan_modified(
             true_modified += 1
             for fc in field_changes:
                 column_mod_counts[fc.field] = column_mod_counts.get(fc.field, 0) + 1
+            # Every modified row goes to the full diff, before the trimming
+            # below. Not a COPY of the SQL above: that is a superset, and
+            # _values_differ / translation decide here which rows changed.
+            if writer is not None:
+                writer.modified(
+                    (row[idx["b__" + c]] for c in pk_cols),
+                    row[idx["b_line"]],
+                    row[idx["n_line"]],
+                    field_changes,
+                )
             if not collect:
                 continue
             candidate = (row[idx["b_line"]], row[idx["n_line"]], field_changes, row)

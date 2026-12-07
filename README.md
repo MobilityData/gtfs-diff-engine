@@ -22,6 +22,7 @@ The output conforms to the **GTFS Diff v2 schema** maintained by MobilityData:
 - **ID matching** — pairs entities by content, so regenerated IDs are not reported as changes ([docs/id_matching.md](docs/id_matching.md))
 - **Notable highlights** — what to check first, such as removed stops or days without trips ([docs/highlights.md](docs/highlights.md))
 - **HTML report** — one offline page next to the JSON, with optional shape maps (`--shape-geometry`) ([docs/html_report.md](docs/html_report.md))
+- **Visualization files** — both feeds, each file's full uncapped diff and every ID matching as Parquet (`--generate-visualization-files`) ([docs/visualization_files.md](docs/visualization_files.md))
 - **CLI and Python API** — use as a command-line tool or import directly in your code
 
 ## Installation
@@ -74,7 +75,11 @@ Options:
                                   Optional: for folder URLs, omitting it
                                   probes all known GTFS files; for local feeds
                                   it restricts the comparison.
-  -o, --output PATH               Write JSON output to FILE instead of stdout.
+  -o, --output PATH               Write the JSON to FILE in --output-dir
+                                  instead of stdout. FILE is a name inside
+                                  --output-dir, not an absolute path.
+  --output-dir DIRECTORY          Folder for every file the run writes
+                                  [default: output]
   -c, --cap INTEGER               Max row changes per file: 0 omits row-level
                                   detail, otherwise at least 100, so every
                                   changed column can have examples.
@@ -111,10 +116,10 @@ Options:
                                   trips and shapes by content before comparing
                                   rows, so renamed or regenerated IDs are
                                   diffed as the same entity (default: on).
-                                  Writes how each kind was matched next to
-                                  --output with a .matching.json suffix, or to
-                                  gtfs-diff.matching.json when printing to
-                                  stdout. See docs/id_matching.md.
+                                  Writes how each kind was matched to
+                                  <name>.matching.json in --output-dir, <name>
+                                  being the --output name or gtfs-diff. See
+                                  docs/id_matching.md.
   --trip-max-shift MINUTES        With --id-matching, also pair trips whose
                                   times moved by at most this many minutes at
                                   every stop, tried in 5-minute steps. 0 pairs
@@ -150,29 +155,39 @@ Options:
   --shape-geometry                Draw every changed, added and deleted shape
                                   on maps in the HTML report's Shapes tab.
                                   Needs --id-matching and the HTML report.
-  --html PATH                     Where to write the HTML report. Default:
-                                  next to --output with an .html suffix, or
-                                  gtfs-diff.html when printing to stdout.
+  --html PATH                     Name of the HTML report in --output-dir.
+                                  Default: <name>.html, <name> being the
+                                  --output name or gtfs-diff.
   --no-html                       Do not write the HTML report.
   --html-cap INTEGER RANGE        Max rows of each kind of change (added,
                                   deleted, modified) per file shown in the
                                   HTML report, and example rows per modified
                                   column. Applied on top of --cap.  [default:
                                   100; x>=0]
+  --generate-visualization-files  After the diff, also generate visualization
+                                  files in --output-dir. Off by default.
   --help                          Show this message and exit.
 ```
 
 **Examples:**
 
 ```bash
-# Basic usage — print diff to stdout
+# Basic usage: JSON on stdout, HTML report and ID matching summary in output/
 gtfs-diff base.zip new.zip
 
 # Cap row changes to 500 per file
 gtfs-diff --cap 500 base.zip new.zip
 
-# Save output to a file
+# Save the JSON to output/diff.json (the report becomes output/diff.html)
 gtfs-diff -o diff.json base.zip new.zip
+
+# Write every file in results/ instead of output/
+gtfs-diff --output-dir results -o diff.json base.zip new.zip
+
+# Also write Parquet for visualizing the diff in results/: both feeds
+# (feeds/base/, feeds/new/), every row change (diffs/) and every ID matching
+# (id_matching/); see docs/visualization_files.md
+gtfs-diff --output-dir results --generate-visualization-files base.zip new.zip
 
 # Compare public HTTP(S) folder feeds; auto-discovers known GTFS files
 gtfs-diff https://storage.googleapis.com/example/base \
@@ -282,7 +297,11 @@ def diff_feeds(
 `run_diff()` takes the same arguments, plus `shape_geometry`,
 `shape_tolerance_m`, `trip_min_shared_stops`, `as_of`,
 `highlight_stop_moved_m`, `highlight_shape_moved_m` and
-`highlight_fare_changed_pct` (see the CLI options). It returns a `DiffRun`:
+`highlight_fare_changed_pct` (see the CLI options), and
+`generate_visualization_files` with `output_dir` (default `"output"`), which
+write the Parquet files described in
+[docs/visualization_files.md](docs/visualization_files.md). It returns a
+`DiffRun`:
 
 | Field | Holds |
 |---|---|

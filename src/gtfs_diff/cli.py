@@ -249,6 +249,14 @@ def _check_cap(value: int | None) -> int | None:
         "Applied on top of --cap."
     ),
 )
+@click.option(
+    "--generate-visualization-files",
+    is_flag=True,
+    default=False,
+    help=(
+        "After the diff, also generate visualization files. Off by default."
+    ),
+)
 def main(
     base_feed: str,
     new_feed: str,
@@ -276,6 +284,7 @@ def main(
     html_path: Path | None,
     no_html: bool,
     html_cap: int,
+    generate_visualization_files: bool,
 ) -> None:
     """Compare two GTFS feeds and output a JSON diff.
 
@@ -346,6 +355,7 @@ def main(
             highlight_shape_moved_m=highlight_shape_moved_m,
             highlight_fare_changed_pct=highlight_fare_changed_pct,
             shape_tolerance_m=shape_tolerance_m,
+            generate_visualization_files=generate_visualization_files,
         )
     except Exception as exc:
         click.echo(f"Error: {exc}", err=True)

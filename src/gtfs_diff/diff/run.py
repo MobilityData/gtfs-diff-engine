@@ -220,6 +220,7 @@ def run_diff(
     highlight_shape_moved_m: float = DEFAULT_SHAPE_MOVED_M,
     highlight_fare_changed_pct: float = DEFAULT_FARE_CHANGED_PCT,
     shape_tolerance_m: float = DEFAULT_SHAPE_TOLERANCE_M,
+    generate_visualization_files: bool = False,
 ) -> DiffRun:
     """:func:`diff_feeds`, also returning what the diff document leaves out.
 
@@ -229,7 +230,10 @@ def run_diff(
     *highlight_shape_moved_m* metres, and fares whose price changed by at least
     *highlight_fare_changed_pct* percent. Shapes whose old and new lines stay
     within *shape_tolerance_m* of each other are unchanged. With
-    *shape_geometry*, the run also has every changed shape's points.
+    *shape_geometry*, the run also has every changed shape's points. With
+    *generate_visualization_files*, files for visualizing the diff
+    are generated after the diff; a failure there is
+    traced and does not fail the diff.
     """
     started = time.monotonic()
     now = datetime.now(timezone.utc)
@@ -262,6 +266,7 @@ def run_diff(
         "highlight_stop_moved_m": highlight_stop_moved_m,
         "highlight_shape_moved_m": highlight_shape_moved_m,
         "highlight_fare_changed_pct": highlight_fare_changed_pct,
+        "generate_visualization_files": generate_visualization_files,
     }
     highlight_settings = {
         "as_of": as_of or date.today(),
@@ -380,6 +385,15 @@ def run_diff(
 
         new_identifiers = _take_new_identifiers(file_diffs)
         id_matches = _explain(match, new_identifiers) if match else {}
+
+        # Runs while the feeds and the match are still open, so it can read them.
+        if generate_visualization_files:
+            try:
+                # TODO: generate the visualization files (all feed files as
+                # Parquet, and more).
+                pass
+            except Exception as exc:
+                _trace(f"  could not generate visualization files ({exc!r})")
 
     # Restore a deterministic, file-name-sorted output order (independent of the
     # dependency-driven processing order).

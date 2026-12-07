@@ -65,7 +65,17 @@ class TestDiffToFile:
         base, new = _make_feeds(tmp_path)
         out_file = tmp_path / "result.json"
         runner = CliRunner()
-        result = runner.invoke(main, [str(base), str(new), "--output", str(out_file)])
+        result = runner.invoke(
+            main,
+            [
+                str(base),
+                str(new),
+                "--output-dir",
+                str(out_file.parent),
+                "-o",
+                out_file.name,
+            ],
+        )
         assert result.exit_code == 0, result.output
         assert out_file.exists()
         data = json.loads(out_file.read_text(encoding="utf-8"))
@@ -267,3 +277,115 @@ class TestDuckDBOptions:
         assert _json_without_metadata(duck.stdout) == _json_without_metadata(
             normal.stdout
         )
+
+
+class TestVisualizationFiles:
+    def test_off_by_default(self, tmp_path: Path):
+        base, new = _make_feeds(tmp_path)
+        out = tmp_path / "out" / "diff.json"
+        result = CliRunner().invoke(
+            main, [str(base), str(new), "--output-dir", str(out.parent), "-o", out.name]
+        )
+        assert result.exit_code == 0, result.output
+        assert not (out.parent / "feeds").exists()
+
+    def test_feeds_as_parquet_next_to_output(self, tmp_path: Path):
+        import duckdb
+
+        base = write_zip(
+            tmp_path / "base.zip",
+            {"stops.txt": "﻿stop_id, stop_name \nS1,Stop One\n"},
+        )
+        new = write_zip(tmp_path / "new.zip", TINY_NEW_FILES)
+        out = tmp_path / "out" / "diff.json"
+        result = CliRunner().invoke(
+            main,
+            [
+                str(base),
+                str(new),
+                "--output-dir",
+                str(out.parent),
+                "-o",
+                out.name,
+                "--generate-visualization-files",
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        base_rows = duckdb.sql(
+            f"SELECT * FROM '{out.parent / 'feeds' / 'base' / 'stops.parquet'}'"
+        )
+        assert base_rows.columns == ["stop_id", "stop_name"]
+        assert base_rows.fetchall() == [("S1", "Stop One")]
+        new_rows = duckdb.sql(
+            f"SELECT stop_id FROM '{out.parent / 'feeds' / 'new' / 'stops.parquet'}'"
+        )
+        assert new_rows.fetchall() == [("S1",), ("S2",)]
+
+
+class TestOutputDir:
+    def test_everything_goes_in_output_dir(self, tmp_path: Path):
+        base, new = _make_feeds(tmp_path)
+        out_dir = tmp_path / "results"
+        result = CliRunner().invoke(
+            main,
+            [
+                str(base),
+                str(new),
+                "--output-dir",
+                str(out_dir),
+                "--generate-visualization-files",
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert json.loads(result.stdout)["summary"]  # no -o: JSON on stdout
+        assert (out_dir / "gtfs-diff.html").is_file()
+        assert (out_dir / "gtfs-diff.matching.json").is_file()
+        assert (out_dir / "feeds" / "base" / "stops.parquet").is_file()
+        assert (out_dir / "feeds" / "new" / "stops.parquet").is_file()
+        assert not (tmp_path / "gtfs-diff.html").exists()
+
+    def test_relative_output_and_html_go_inside(self, tmp_path: Path):
+        base, new = _make_feeds(tmp_path)
+        out_dir = tmp_path / "results"
+        result = CliRunner().invoke(
+            main,
+            [
+                str(base),
+                str(new),
+                "--output-dir",
+                str(out_dir),
+                "-o",
+                "diff.json",
+                "--html",
+                "report.html",
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert (out_dir / "diff.json").is_file()
+        assert (out_dir / "diff.matching.json").is_file()
+        assert (out_dir / "report.html").is_file()
+
+    @pytest.mark.parametrize("option", ["-o", "--html"])
+    @pytest.mark.parametrize("name", ["absolute", "../out"])
+    def test_path_outside_output_dir_is_refused(
+        self, tmp_path: Path, option: str, name: str
+    ):
+        base, new = _make_feeds(tmp_path)
+        path = str(tmp_path / "x") if name == "absolute" else name
+        result = CliRunner().invoke(
+            main, [str(base), str(new), "--output-dir", str(tmp_path), option, path]
+        )
+        assert result.exit_code == 1
+        assert "inside --output-dir" in result.stderr
+
+    def test_defaults_to_output(self, tmp_path: Path, monkeypatch):
+        base, new = _make_feeds(tmp_path)
+        monkeypatch.chdir(tmp_path)
+        result = CliRunner().invoke(
+            main,
+            [str(base), str(new), "-o", "diff.json", "--generate-visualization-files"],
+        )
+        assert result.exit_code == 0, result.output
+        assert (tmp_path / "output" / "diff.json").is_file()
+        assert (tmp_path / "output" / "diff.html").is_file()
+        assert (tmp_path / "output" / "feeds" / "base" / "stops.parquet").is_file()

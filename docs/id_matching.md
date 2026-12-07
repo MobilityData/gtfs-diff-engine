@@ -73,7 +73,7 @@ How each kind was matched, kept out of the diff JSON:
 
 | Where | |
 |---|---|
-| CLI | Next to the diff: `diff.json` gives `diff.matching.json` |
+| CLI | In `--output-dir`, named after the diff: `diff.json` gives `diff.matching.json` |
 | Python | `run_diff(...).matching` |
 | HTML report | The **ID matching** tab |
 

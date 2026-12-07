@@ -210,3 +210,8 @@ __marimo__/
 
 # Local development
 misc/
+
+.DS_Store
+
+# Default output directory
+output/

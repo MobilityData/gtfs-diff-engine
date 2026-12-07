@@ -660,7 +660,9 @@ class TestCli:
         base, new = _zips(tmp_path, _feed(BASE_TRIPS), _feed([("X1", "08")]))
         out = tmp_path / "out" / "diff.json"
         out.parent.mkdir()
-        result = CliRunner().invoke(main, [str(base), str(new), "-o", str(out)])
+        result = CliRunner().invoke(
+            main, [str(base), str(new), "--output-dir", str(out.parent), "-o", out.name]
+        )
         assert result.exit_code == 0, result.output
         assert (out.parent / "diff.html").exists()
         assert "id_matching" not in json.loads(out.read_text())
@@ -671,7 +673,16 @@ class TestCli:
         base, new = _zips(tmp_path, _feed(BASE_TRIPS), _feed(BASE_TRIPS))
         out = tmp_path / "diff.json"
         result = CliRunner().invoke(
-            main, [str(base), str(new), "-o", str(out), "--no-id-matching"]
+            main,
+            [
+                str(base),
+                str(new),
+                "--output-dir",
+                str(out.parent),
+                "-o",
+                out.name,
+                "--no-id-matching",
+            ],
         )
         assert result.exit_code == 0, result.output
         assert not (tmp_path / "diff.matching.json").exists()
@@ -679,7 +690,9 @@ class TestCli:
     def test_missing_output_folder_is_created(self, tmp_path: Path):
         base, new = _zips(tmp_path, _feed(BASE_TRIPS), _feed(BASE_TRIPS))
         out = tmp_path / "not" / "there" / "diff.json"
-        result = CliRunner().invoke(main, [str(base), str(new), "-o", str(out)])
+        result = CliRunner().invoke(
+            main, [str(base), str(new), "--output-dir", str(out.parent), "-o", out.name]
+        )
         assert result.exit_code == 0, result.output
         assert out.exists() and out.with_suffix(".html").exists()
 
@@ -687,7 +700,16 @@ class TestCli:
         base, new = _zips(tmp_path, _feed(BASE_TRIPS), _feed([("X1", "08")]))
         out = tmp_path / "diff.json"
         result = CliRunner().invoke(
-            main, [str(base), str(new), "-o", str(out), "--no-html"]
+            main,
+            [
+                str(base),
+                str(new),
+                "--output-dir",
+                str(out.parent),
+                "-o",
+                out.name,
+                "--no-html",
+            ],
         )
         assert result.exit_code == 0, result.output
         assert not (tmp_path / "diff.html").exists()
@@ -698,7 +720,16 @@ class TestCli:
         )
         out = tmp_path / "diff.json"
         result = CliRunner().invoke(
-            main, [str(base), str(new), "-o", str(out), "--shape-geometry"]
+            main,
+            [
+                str(base),
+                str(new),
+                "--output-dir",
+                str(out.parent),
+                "-o",
+                out.name,
+                "--shape-geometry",
+            ],
         )
         assert result.exit_code == 0, result.output
         assert list(tmp_path.glob("*.geojson")) == []
@@ -712,7 +743,7 @@ class TestCli:
         base, new = _zips(tmp_path, _feed(BASE_TRIPS), _feed(BASE_TRIPS))
         result = CliRunner().invoke(main, [str(base), str(new), "--html", "r.html"])
         assert result.exit_code == 0, result.output
-        assert (tmp_path / "r.html").exists()
+        assert (tmp_path / "output" / "r.html").exists()
 
     def test_shape_geometry_needs_matching(self, tmp_path: Path):
         base, new = _zips(tmp_path, _feed(BASE_TRIPS), _feed(BASE_TRIPS))
@@ -1079,7 +1110,17 @@ class TestNotableHighlights:
         )
         out = tmp_path / "diff.json"
         result = CliRunner().invoke(
-            main, [str(base), str(new), "-o", str(out), "--as-of", "2026-01-01"]
+            main,
+            [
+                str(base),
+                str(new),
+                "--output-dir",
+                str(out.parent),
+                "-o",
+                out.name,
+                "--as-of",
+                "2026-01-01",
+            ],
         )
         assert result.exit_code == 0, result.output
         assert not (tmp_path / "diff.highlights.json").exists()

@@ -16,9 +16,10 @@ output/
 `<file>` is the GTFS file name without `.txt`: `stops.txt` gives `stops.parquet`.
 The flag is off by default; without it, none of these folders is written.
 
-At the start of each run, `feeds/`, `diffs/` and `id_matching/` are emptied,
-so they only ever hold the current run's files. Nothing else in the output
-folder is touched.
+At the start of each run, the `.parquet` files in `diffs/`, `id_matching/`,
+`feeds/base/` and `feeds/new/` are removed, so they only hold the current run's
+files. Nothing else is touched: other files, subfolders and the rest of the
+output folder stay.
 
 A file that cannot be written is reported in the trace and skipped; the diff
 itself never fails because of these files.

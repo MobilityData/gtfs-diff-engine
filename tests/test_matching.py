@@ -1458,22 +1458,28 @@ class TestIdMatchingParquet:
         assert run.matching == {"error": "boom"}
         assert list((out / "id_matching").iterdir()) == []
 
-    def test_earlier_runs_files_are_removed(self, tmp_path: Path):
+    def test_earlier_runs_parquet_files_are_removed(self, tmp_path: Path):
         out = tmp_path / "out"
-        for folder in ("diffs", "id_matching", "feeds/base"):
+        folders = ("diffs", "id_matching", "feeds/base", "feeds/new")
+        for folder in folders:
             (out / folder / "nested").mkdir(parents=True)
+            (out / folder / "nested" / "keep.parquet").write_text("not ours")
             (out / folder / "stale.parquet").write_text("from an earlier run")
+            (out / folder / "notes.txt").write_text("not ours")
         (out / "feeds" / "other").mkdir()
-        (out / "keep.txt").write_text("not ours")
+        (out / "keep.parquet").write_text("not ours")
 
         run_diff(
             *self._feeds(tmp_path), generate_visualization_files=True, output_dir=out
         )
 
-        assert sorted(p.name for p in (out / "diffs").iterdir()) == ["stops.parquet"]
-        for folder in ("id_matching", "feeds/base"):
-            assert "stale.parquet" not in {p.name for p in (out / folder).iterdir()}
-            assert not (out / folder / "nested").exists()
-        assert sorted(p.name for p in (out / "feeds").iterdir()) == ["base", "new"]
+        assert sorted(p.name for p in (out / "diffs").glob("*.parquet")) == [
+            "stops.parquet"
+        ]
+        for folder in folders:
+            assert not (out / folder / "stale.parquet").exists()
+            assert (out / folder / "notes.txt").read_text() == "not ours"
+            assert (out / folder / "nested" / "keep.parquet").read_text() == "not ours"
+        assert (out / "feeds" / "other").is_dir()
         assert (out / "feeds" / "base" / "stops.parquet").exists()
-        assert (out / "keep.txt").read_text() == "not ours"
+        assert (out / "keep.parquet").read_text() == "not ours"

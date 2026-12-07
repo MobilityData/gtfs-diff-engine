@@ -5,7 +5,6 @@ from __future__ import annotations
 import configparser
 import contextlib
 import json
-import shutil
 import time
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
@@ -67,16 +66,15 @@ FULL_DIFF_DIR = "diffs"
 ID_MATCHING_DIR = "id_matching"
 
 
-def _clear_folder(folder: Path) -> None:
-    """Remove the files *folder* holds, keeping the folder if it exists. A
-    failure is traced and does not fail the diff."""
+def _clear_parquet_files(folder: Path) -> None:
+    """Remove the Parquet files directly in *folder*, which an earlier run
+    wrote. Other files and subfolders are kept. A failure is traced and does
+    not fail the diff."""
     if not folder.is_dir():
         return
-    for path in folder.iterdir():
+    for path in folder.glob("*.parquet"):
         try:
-            if path.is_dir() and not path.is_symlink():
-                shutil.rmtree(path)
-            else:
+            if not path.is_dir():
                 path.unlink()
         except OSError as exc:
             _trace(f"  could not remove {path} ({exc!r})")
@@ -305,15 +303,21 @@ def run_diff(
     }
 
     # Where, for visualizing the diff, each file's full (uncapped) diff and each
-    # matched entity's IDs are written as Parquet; None writes nothing. These
-    # folders and the feeds' are emptied first, so no file from an earlier run
-    # is left among this run's.
+    # matched entity's IDs are written as Parquet; None writes nothing. The
+    # Parquet files earlier runs left in these folders and the feeds' are
+    # removed first, so none is mixed with this run's. Nothing else is touched.
     full_diff_dir = id_matching_dir = None
     if generate_visualization_files:
         full_diff_dir = Path(output_dir) / FULL_DIFF_DIR
         id_matching_dir = Path(output_dir) / ID_MATCHING_DIR
-        for folder in (full_diff_dir, id_matching_dir, Path(output_dir) / FEEDS_DIR):
-            _clear_folder(folder)
+        feeds_dir = Path(output_dir) / FEEDS_DIR
+        for folder in (
+            full_diff_dir,
+            id_matching_dir,
+            feeds_dir / "base",
+            feeds_dir / "new",
+        ):
+            _clear_parquet_files(folder)
 
     with (
         _open_feed(base_path, files) as base_handle,

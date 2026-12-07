@@ -62,9 +62,7 @@ def _check_cap(value: int | None) -> int | None:
     type=click.Path(path_type=Path, file_okay=False),
     default=Path("output"),
     show_default=True,
-    help=(
-        "Folder for every file the run writes"
-    ),
+    help=("Folder for every file the run writes"),
 )
 @click.option(
     "--cap",
@@ -241,9 +239,7 @@ def _check_cap(value: int | None) -> int | None:
     "html_path",
     type=click.Path(path_type=Path),
     default=None,
-    help=(
-        "Name of the HTML report in --output-dir. Default: <output name>.html."
-    ),
+    help=("Name of the HTML report in --output-dir. Default: <output name>.html."),
 )
 @click.option(
     "--no-html", is_flag=True, default=False, help="Do not write the HTML report."
@@ -264,7 +260,7 @@ def _check_cap(value: int | None) -> int | None:
     is_flag=True,
     default=False,
     help=(
-        "After the diff, also generate visualization files in --output-dir: "
+        "After the diff, also generate visualization files in --output-dir. "
         "Off by default."
     ),
 )

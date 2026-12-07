@@ -22,6 +22,7 @@ The output conforms to the **GTFS Diff v2 schema** maintained by MobilityData:
 - **ID matching** — pairs entities by content, so regenerated IDs are not reported as changes ([docs/id_matching.md](docs/id_matching.md))
 - **Notable highlights** — what to check first, such as removed stops or days without trips ([docs/highlights.md](docs/highlights.md))
 - **HTML report** — one offline page next to the JSON, with optional shape maps (`--shape-geometry`) ([docs/html_report.md](docs/html_report.md))
+- **Visualization files** — both feeds, each file's full uncapped diff and every ID matching as Parquet (`--generate-visualization-files`) ([docs/visualization_files.md](docs/visualization_files.md))
 - **CLI and Python API** — use as a command-line tool or import directly in your code
 
 ## Installation
@@ -77,9 +78,7 @@ Options:
   -o, --output PATH               Write the JSON to FILE in --output-dir
                                   instead of stdout. FILE is a name inside
                                   --output-dir, not an absolute path.
-  --output-dir DIRECTORY          Folder for every file the run writes: the
-                                  JSON, the HTML report, the ID matching
-                                  summary and the visualization files.
+  --output-dir DIRECTORY          Folder for every file the run writes
                                   [default: output]
   -c, --cap INTEGER               Max row changes per file: 0 omits row-level
                                   detail, otherwise at least 100, so every
@@ -166,9 +165,7 @@ Options:
                                   column. Applied on top of --cap.  [default:
                                   100; x>=0]
   --generate-visualization-files  After the diff, also generate visualization
-                                  files in --output-dir: both feeds as Parquet
-                                  in feeds/base/ and feeds/new/. Off by
-                                  default.
+                                  files in --output-dir. Off by default.
   --help                          Show this message and exit.
 ```
 
@@ -187,7 +184,9 @@ gtfs-diff -o diff.json base.zip new.zip
 # Write every file in results/ instead of output/
 gtfs-diff --output-dir results -o diff.json base.zip new.zip
 
-# Also write both feeds as Parquet in results/feeds/{base,new}/
+# Also write Parquet for visualizing the diff in results/: both feeds
+# (feeds/base/, feeds/new/), every row change (diffs/) and every ID matching
+# (id_matching/); see docs/visualization_files.md
 gtfs-diff --output-dir results --generate-visualization-files base.zip new.zip
 
 # Compare public HTTP(S) folder feeds; auto-discovers known GTFS files
@@ -298,7 +297,11 @@ def diff_feeds(
 `run_diff()` takes the same arguments, plus `shape_geometry`,
 `shape_tolerance_m`, `trip_min_shared_stops`, `as_of`,
 `highlight_stop_moved_m`, `highlight_shape_moved_m` and
-`highlight_fare_changed_pct` (see the CLI options). It returns a `DiffRun`:
+`highlight_fare_changed_pct` (see the CLI options), and
+`generate_visualization_files` with `output_dir` (default `"output"`), which
+write the Parquet files described in
+[docs/visualization_files.md](docs/visualization_files.md). It returns a
+`DiffRun`:
 
 | Field | Holds |
 |---|---|

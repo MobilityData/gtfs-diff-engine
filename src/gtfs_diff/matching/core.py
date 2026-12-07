@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import shutil
 import time
 from dataclasses import dataclass, field
@@ -197,6 +198,9 @@ class MatchResult:
     highlight_checks: list[str] | None = None
     # {kind: parquet of the pairs whose ID changed, with how each was found}.
     renamed: dict[str, str] = field(default_factory=dict)
+    # {kind: path} of each kind's ID matching written for visualizing the diff
+    # (see MatcherBase.export_id_matching), when asked for.
+    id_matching_files: dict[str, str] = field(default_factory=dict)
     workdir: str | None = None
 
     def explain(
@@ -301,6 +305,9 @@ def _unique_on_both_sides(old_sql: str, new_sql: str, how: str) -> str:
 
 class MatcherBase:
     """Loading and the pairing steps every entity kind shares."""
+
+    # Where each kind's ID matching is written, for visualizing the diff.
+    id_matching_dir: Path | None = None
 
     def __init__(
         self,
@@ -461,6 +468,53 @@ class MatcherBase:
         }
         if renamed:
             self.export_renamed(kind)
+        if self.id_matching_dir is not None:
+            self.export_id_matching(kind)
+
+    def export_id_matching(self, kind: str) -> None:
+        """Write every ID of the kind, on either side, and how it was matched to
+        ``<id_matching_dir>/<stem of the kind's file>.parquet``.
+
+        One row per ID: ``old_id`` / ``new_id`` (``NULL`` on the side it is
+        missing from), ``status`` (``same_id``, ``new_id``, ``base_only`` or
+        ``new_only``), ``how`` it was matched, and the figures behind the
+        match (as in :meth:`export_renamed`). A failure is traced and does not
+        fail the matching.
+        """
+        target = self.id_matching_dir / (Path(ENTITY_FILES[kind]).stem + ".parquet")
+        try:
+            joins, figures = self.pair_figures(kind)
+            self.id_matching_dir.mkdir(parents=True, exist_ok=True)
+            self.con.execute(
+                f"""
+                COPY (
+                    SELECT * FROM (
+                        SELECT p.old_id, p.new_id,
+                               CASE WHEN p.old_id = p.new_id THEN 'same_id'
+                                    ELSE 'new_id' END AS status,
+                               p.how{figures}
+                        FROM pairs_{kind} p {joins}
+                        UNION ALL BY NAME
+                        SELECT id AS old_id, NULL::VARCHAR AS new_id,
+                               'base_only' AS status
+                        FROM old_ids_{kind}
+                        WHERE id NOT IN (SELECT old_id FROM pairs_{kind})
+                        UNION ALL BY NAME
+                        SELECT NULL::VARCHAR AS old_id, id AS new_id,
+                               'new_only' AS status
+                        FROM new_ids_{kind}
+                        WHERE id NOT IN (SELECT new_id FROM pairs_{kind})
+                    )
+                    ORDER BY status, coalesce(old_id, new_id)
+                ) TO {sql_path(str(target))} (FORMAT parquet)
+                """
+            )
+        except Exception as exc:
+            _trace(f"  [matching] could not write {target} ({exc!r})")
+            with contextlib.suppress(OSError):
+                target.unlink()
+            return
+        self.result.id_matching_files[kind] = str(target)
 
     def export_renamed(self, kind: str) -> None:
         """Write the kind's pairs whose ID changed, with the figures behind each."""

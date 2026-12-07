@@ -5,6 +5,7 @@ from __future__ import annotations
 import configparser
 import contextlib
 import json
+import shutil
 import time
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
@@ -50,6 +51,7 @@ from ..tracing import _trace
 from ..visualization import (
     generate_visualization_files as write_visualization_files,
 )
+from ..visualization.feeds import FEEDS_DIR
 from .files import DEFAULT_LARGE_FILE_THRESHOLD_BYTES, _diff_file
 from .helpers import (
     _processing_order,
@@ -57,6 +59,27 @@ from .helpers import (
 
 # Changed IDs kept per matching step, for the report to list.
 ID_EXAMPLES_PER_STEP = 100
+
+# Folders of output_dir for visualizing the diff (see
+# docs/visualization_files.md): each file's full diff, and each matched
+# entity's IDs.
+FULL_DIFF_DIR = "diffs"
+ID_MATCHING_DIR = "id_matching"
+
+
+def _clear_folder(folder: Path) -> None:
+    """Remove the files *folder* holds, keeping the folder if it exists. A
+    failure is traced and does not fail the diff."""
+    if not folder.is_dir():
+        return
+    for path in folder.iterdir():
+        try:
+            if path.is_dir() and not path.is_symlink():
+                shutil.rmtree(path)
+            else:
+                path.unlink()
+        except OSError as exc:
+            _trace(f"  could not remove {path} ({exc!r})")
 
 
 def _read_schema_version() -> str:
@@ -235,10 +258,11 @@ def run_diff(
     *highlight_fare_changed_pct* percent. Shapes whose old and new lines stay
     within *shape_tolerance_m* of each other are unchanged. With
     *shape_geometry*, the run also has every changed shape's points. With
-    *generate_visualization_files*, files for visualizing the diff (both
-    feeds as Parquet in ``feeds/base/`` and ``feeds/new/``) are written under
-    *output_dir* (default: ``output``) after the diff; a failure
-    there is traced and does not fail the diff.
+    *generate_visualization_files*, files for visualizing the diff are written
+    under *output_dir* (default: ``output``): both feeds as Parquet in
+    ``feeds/base/`` and ``feeds/new/``, each file's full diff in ``diffs/``
+    and, with *id_matching*, each matched entity's IDs in ``id_matching/``. A
+    failure there is traced and does not fail the diff.
     """
     started = time.monotonic()
     now = datetime.now(timezone.utc)
@@ -280,6 +304,17 @@ def run_diff(
         "fare_changed_pct": highlight_fare_changed_pct,
     }
 
+    # Where, for visualizing the diff, each file's full (uncapped) diff and each
+    # matched entity's IDs are written as Parquet; None writes nothing. These
+    # folders and the feeds' are emptied first, so no file from an earlier run
+    # is left among this run's.
+    full_diff_dir = id_matching_dir = None
+    if generate_visualization_files:
+        full_diff_dir = Path(output_dir) / FULL_DIFF_DIR
+        id_matching_dir = Path(output_dir) / ID_MATCHING_DIR
+        for folder in (full_diff_dir, id_matching_dir, Path(output_dir) / FEEDS_DIR):
+            _clear_folder(folder)
+
     with (
         _open_feed(base_path, files) as base_handle,
         _open_feed(new_path, files) as new_handle,
@@ -295,6 +330,7 @@ def run_diff(
                 highlight_settings,
                 trip_min_shared_stops,
                 shape_tolerance_m,
+                id_matching_dir,
             )
             if match is not None:
                 cleanup.callback(match.close)
@@ -307,12 +343,6 @@ def run_diff(
         # a parent's id_churn status is known when its children are compared.
         process_files = _processing_order(all_files)
         _trace(f"Found {len(all_files)} file(s) to process: {', '.join(process_files)}")
-
-        # Where each file's full (uncapped) diff is written as Parquet, for
-        # visualizing the diff; None writes nothing.
-        full_diff_dir = (
-            Path(output_dir) / "diffs" if generate_visualization_files else None
-        )
 
         # Files marked not_compared because their key values are unreliable —
         # regenerated identifiers (id_churn) or a missing required primary key.
@@ -526,6 +556,7 @@ def _run_matching(
     highlights: dict,
     trip_min_shared_stops: float,
     shape_tolerance_m: float,
+    id_matching_dir: Path | None = None,
 ) -> tuple[MatchResult | None, dict]:
     """Match entities across the feeds; on failure, diff by ID and say why."""
     from .duckdb_backend import _resolve_spill_base
@@ -554,6 +585,7 @@ def _run_matching(
                 highlights=highlights,
                 trip_min_shared_stops=trip_min_shared_stops,
                 shape_tolerance_m=shape_tolerance_m,
+                id_matching_dir=id_matching_dir,
             )
     except Exception as exc:
         _trace(f"  matching failed ({exc!r}) — diffing by ID")

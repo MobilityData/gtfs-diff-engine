@@ -1350,3 +1350,130 @@ class TestNotableHighlights:
         ]
         assert h["details"]["fields"] == {"pathways.txt": ["traversal_time"]}
         assert h["files"] == ["pathways.txt"]
+
+
+class TestIdMatchingParquet:
+    """With generate_visualization_files, every ID of each matched entity and
+    how it was matched is written to <output_dir>/id_matching/<file>.parquet."""
+
+    def _feeds(self, tmp_path: Path) -> tuple[Path, Path]:
+        """Every ID regenerated, plus a stop only in base and one only in new."""
+        base = _feed(BASE_TRIPS)
+        base["stops.txt"] += "S7,Gone,47.0,-75.0\n"
+        new = _feed(
+            [("X1", "08"), ("X2", "09")],
+            route="R9",
+            sid="SV9",
+            stops=("N1", "N2"),
+            shape="SH9",
+        )
+        new["stops.txt"] += "N9,Ninth,46.0,-74.0\n"
+        return _zips(tmp_path, base, new)
+
+    @staticmethod
+    def _rows(path: Path) -> tuple[list[str], list[tuple]]:
+        import duckdb
+
+        with duckdb.connect() as con:
+            cur = con.execute("SELECT * FROM read_parquet(?)", [str(path)])
+            return [d[0] for d in cur.description], cur.fetchall()
+
+    def test_every_id_and_how_it_was_matched(self, tmp_path: Path):
+        out = tmp_path / "out"
+        run_diff(
+            *self._feeds(tmp_path), generate_visualization_files=True, output_dir=out
+        )
+
+        folder = out / "id_matching"
+        assert sorted(p.name for p in folder.iterdir()) == [
+            "agency.parquet",
+            "calendar.parquet",
+            "routes.parquet",
+            "shapes.parquet",
+            "stops.parquet",
+            "trips.parquet",
+        ]
+        assert self._rows(folder / "stops.parquet") == (
+            ["old_id", "new_id", "status", "how", "meters", "same_name"],
+            [
+                ("S7", None, "base_only", None, None, None),
+                ("S1", "N1", "new_id", "same place", 0.0, True),
+                ("S2", "N2", "new_id", "same place", 0.0, True),
+                (None, "N9", "new_only", None, None, None),
+            ],
+        )
+        columns, rows = self._rows(folder / "trips.parquet")
+        assert columns[:4] == ["old_id", "new_id", "status", "how"]
+        assert [r[:4] for r in rows] == [
+            ("T1", "X1", "new_id", "exact days"),
+            ("T2", "X2", "new_id", "exact days"),
+        ]
+        assert self._rows(folder / "agency.parquet") == (
+            ["old_id", "new_id", "status", "how"],
+            [("A", "A", "same_id", "same name")],
+        )
+        assert self._rows(folder / "routes.parquet")[1] == [
+            ("R1", "R9", "new_id", "trip votes", 2)
+        ]
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [{}, {"id_matching": False, "generate_visualization_files": True}],
+        ids=["flag_off", "id_matching_off"],
+    )
+    def test_not_written(self, tmp_path: Path, kwargs):
+        out = tmp_path / "out"
+        run_diff(*self._feeds(tmp_path), output_dir=out, **kwargs)
+        assert not (out / "id_matching").exists()
+
+    def test_write_failure_does_not_fail_matching(self, tmp_path: Path):
+        out = tmp_path / "out"
+        out.mkdir()
+        (out / "id_matching").write_text("not a folder")
+
+        run = run_diff(
+            *self._feeds(tmp_path), generate_visualization_files=True, output_dir=out
+        )
+
+        assert "error" not in run.matching
+        assert run.matching["entities"]["trip"]["matched_new_id"] == 2
+        # Only the extra stops differ: the renamed IDs were still paired.
+        assert [fd.file_name for fd in run.diff.file_diffs] == ["stops.txt"]
+
+    def test_matching_failure_removes_what_was_written(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ):
+        from gtfs_diff.matching import _Matcher
+
+        def fail(*_args):
+            raise RuntimeError("boom")
+
+        # Shapes are matched last, after every other kind was written.
+        monkeypatch.setattr(_Matcher, "match_shapes", fail)
+        out = tmp_path / "out"
+        run = run_diff(
+            *self._feeds(tmp_path), generate_visualization_files=True, output_dir=out
+        )
+
+        assert run.matching == {"error": "boom"}
+        assert list((out / "id_matching").iterdir()) == []
+
+    def test_earlier_runs_files_are_removed(self, tmp_path: Path):
+        out = tmp_path / "out"
+        for folder in ("diffs", "id_matching", "feeds/base"):
+            (out / folder / "nested").mkdir(parents=True)
+            (out / folder / "stale.parquet").write_text("from an earlier run")
+        (out / "feeds" / "other").mkdir()
+        (out / "keep.txt").write_text("not ours")
+
+        run_diff(
+            *self._feeds(tmp_path), generate_visualization_files=True, output_dir=out
+        )
+
+        assert sorted(p.name for p in (out / "diffs").iterdir()) == ["stops.parquet"]
+        for folder in ("id_matching", "feeds/base"):
+            assert "stale.parquet" not in {p.name for p in (out / folder).iterdir()}
+            assert not (out / folder / "nested").exists()
+        assert sorted(p.name for p in (out / "feeds").iterdir()) == ["base", "new"]
+        assert (out / "feeds" / "base" / "stops.parquet").exists()
+        assert (out / "keep.txt").read_text() == "not ours"

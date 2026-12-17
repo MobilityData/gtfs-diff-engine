@@ -78,7 +78,7 @@ class TestManifest:
         for name, entry in manifest["files"].items():
             assert entry["bytes"] == (out / name).stat().st_size
             if name.endswith(".parquet"):
-                rows = duckdb.sql(f"SELECT count(*) FROM '{out / name}'").fetchone()
+                rows = duckdb.sql(f"SELECT count(*) FROM '{out / name}'").fetchall()[0]
                 assert entry["rows"] == rows[0]
             else:
                 assert "rows" not in entry

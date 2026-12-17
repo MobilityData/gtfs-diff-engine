@@ -6,12 +6,13 @@ import configparser
 import contextlib
 import json
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
 from importlib import resources
 from pathlib import Path
 
+from ..duckdb_connection import memory_limit, reraise_out_of_memory
 from ..feeds.sources import FeedHandle, _materialized_path, _open_feed
 from ..gtfs_definitions import (
     DEFAULT_ID_CHURN_THRESHOLD,
@@ -50,7 +51,13 @@ from ..tracing import _trace
 from ..visualization import (
     generate_visualization_files as write_visualization_files,
 )
-from ..visualization.feeds import FEEDS_DIR
+from ..visualization.analysis import ANALYSIS_DIR
+from ..visualization.manifest import (
+    FULL_DIFF_DIR,
+    ID_MATCHING_DIR,
+    MANIFEST_NAME,
+    PARQUET_DIRS,
+)
 from .files import DEFAULT_LARGE_FILE_THRESHOLD_BYTES, _diff_file
 from .helpers import (
     _processing_order,
@@ -59,11 +66,11 @@ from .helpers import (
 # Changed IDs kept per matching step, for the report to list.
 ID_EXAMPLES_PER_STEP = 100
 
-# Folders of output_dir for visualizing the diff (see
-# docs/visualization_files.md): each file's full diff, and each matched
-# entity's IDs.
-FULL_DIFF_DIR = "diffs"
-ID_MATCHING_DIR = "id_matching"
+# progress(phase, done, total): the step starting and how many of the run's
+# steps are done. Phases, in order: "matching" (one step, with id_matching),
+# "files" (one step per file), "visualization" (one step, with
+# generate_visualization_files), then "done" once.
+Progress = Callable[[str, int, int], None]
 
 
 def _clear_parquet_files(folder: Path) -> None:
@@ -246,6 +253,8 @@ def run_diff(
     shape_tolerance_m: float = DEFAULT_SHAPE_TOLERANCE_M,
     generate_visualization_files: bool = False,
     output_dir: str | Path = "output",
+    progress: Progress | None = None,
+    duckdb_memory_limit: str | None = None,
 ) -> DiffRun:
     """:func:`diff_feeds`, also returning what the diff document leaves out.
 
@@ -259,8 +268,15 @@ def run_diff(
     *generate_visualization_files*, files for visualizing the diff are written
     under *output_dir* (default: ``output``): both feeds as Parquet in
     ``feeds/base/`` and ``feeds/new/``, each file's full diff in ``diffs/``
-    and, with *id_matching*, each matched entity's IDs in ``id_matching/``. A
-    failure there is traced and does not fail the diff.
+    and, with *id_matching*, each matched entity's IDs in ``id_matching/`` and
+    the tables for drawing routes and shapes in ``analysis/``. A failure there
+    is traced and does not fail the diff. Write ``manifest.json`` with
+    :func:`gtfs_diff.visualization.manifest.write_manifest` once every other
+    file is written; an earlier run's manifest is removed at the start.
+
+    *progress* is called as each step starts (see :data:`Progress`); a
+    callback that raises is traced and ignored. *duckdb_memory_limit*, such as
+    ``"2GB"``, caps each DuckDB connection; Python's own memory is not capped.
     """
     started = time.monotonic()
     now = datetime.now(timezone.utc)
@@ -294,6 +310,7 @@ def run_diff(
         "highlight_shape_moved_m": highlight_shape_moved_m,
         "highlight_fare_changed_pct": highlight_fare_changed_pct,
         "generate_visualization_files": generate_visualization_files,
+        "duckdb_memory_limit": duckdb_memory_limit,
     }
     highlight_settings = {
         "as_of": as_of or date.today(),
@@ -302,29 +319,40 @@ def run_diff(
         "fare_changed_pct": highlight_fare_changed_pct,
     }
 
-    # Where, for visualizing the diff, each file's full (uncapped) diff and each
-    # matched entity's IDs are written as Parquet; None writes nothing. The
-    # Parquet files earlier runs left in these folders and the feeds' are
-    # removed first, so none is mixed with this run's. Nothing else is touched.
-    full_diff_dir = id_matching_dir = None
+    # Where, for visualizing the diff, each file's full (uncapped) diff, each
+    # matched entity's IDs and the analysis tables are written as Parquet;
+    # None writes nothing. The manifest and the Parquet files earlier runs
+    # left are removed first, so none is mixed with this run's. Nothing else
+    # is touched.
+    full_diff_dir = id_matching_dir = analysis_dir = None
     if generate_visualization_files:
         full_diff_dir = Path(output_dir) / FULL_DIFF_DIR
         id_matching_dir = Path(output_dir) / ID_MATCHING_DIR
-        feeds_dir = Path(output_dir) / FEEDS_DIR
-        for folder in (
-            full_diff_dir,
-            id_matching_dir,
-            feeds_dir / "base",
-            feeds_dir / "new",
-        ):
-            _clear_parquet_files(folder)
+        analysis_dir = Path(output_dir) / ANALYSIS_DIR
+        (Path(output_dir) / MANIFEST_NAME).unlink(missing_ok=True)
+        for folder in PARQUET_DIRS:
+            _clear_parquet_files(Path(output_dir) / folder)
 
+    report = _progress_reporter(progress)
     with (
+        memory_limit(duckdb_memory_limit),
         _open_feed(base_path, files) as base_handle,
         _open_feed(new_path, files) as new_handle,
         contextlib.ExitStack() as cleanup,
     ):
+        base_openers = base_handle.openers
+        new_openers = new_handle.openers
+        all_files = sorted(set(base_openers) | set(new_openers))
+        # Diff referenced (parent) files before the files that reference them so
+        # a parent's id_churn status is known when its children are compared.
+        process_files = _processing_order(all_files)
+        total = (
+            int(id_matching) + len(process_files) + int(generate_visualization_files)
+        )
+        done = 0
+
         if id_matching:
+            report("matching", done, total)
             match, matching_summary = _run_matching(
                 base_handle,
                 new_handle,
@@ -335,17 +363,13 @@ def run_diff(
                 trip_min_shared_stops,
                 shape_tolerance_m,
                 id_matching_dir,
+                analysis_dir,
             )
             if match is not None:
                 cleanup.callback(match.close)
+            done += 1
         # Rows behind notable highlights stay in the diff whatever the cap.
         keep = keep_rows(match.highlights) if match and match.highlights else {}
-        base_openers = base_handle.openers
-        new_openers = new_handle.openers
-        all_files = sorted(set(base_openers) | set(new_openers))
-        # Diff referenced (parent) files before the files that reference them so
-        # a parent's id_churn status is known when its children are compared.
-        process_files = _processing_order(all_files)
         _trace(f"Found {len(all_files)} file(s) to process: {', '.join(process_files)}")
 
         # Files marked not_compared because their key values are unreliable —
@@ -354,7 +378,8 @@ def run_diff(
         # referencing file's diff. Maps file name -> not_compared reason code.
         not_compared_files: dict[str, str] = {}
 
-        for file_name in process_files:
+        for i, file_name in enumerate(process_files):
+            report("files", done + i, total)
             _trace(f"Processing {file_name}...")
             in_base = file_name in base_openers
             in_new = file_name in new_openers
@@ -429,14 +454,17 @@ def run_diff(
             file_diffs.append(file_diff)
             file_summaries.append(file_summary)
 
+        done += len(process_files)
         new_identifiers = _take_new_identifiers(file_diffs)
         id_matches = _explain(match, new_identifiers) if match else {}
 
         # Runs while the feeds and the match are still open, so it can read them.
         if generate_visualization_files:
+            report("visualization", done, total)
             try:
                 write_visualization_files(base_handle, new_handle, Path(output_dir))
             except Exception as exc:
+                reraise_out_of_memory(exc)
                 _trace(f"  could not generate visualization files ({exc!r})")
 
     # Restore a deterministic, file-name-sorted output order (independent of the
@@ -492,6 +520,7 @@ def run_diff(
         highlights=highlights,
     )
     _trace("diff_feeds complete")
+    report("done", total, total)
     return DiffRun(
         diff=result,
         shape_changes=match.shape_changes if match else None,
@@ -518,6 +547,21 @@ def diff_json(diff: GtfsDiff, pretty: bool = True) -> str:
     if pretty:
         return json.dumps(doc, indent=2, ensure_ascii=False)
     return json.dumps(doc, separators=(",", ":"), ensure_ascii=False)
+
+
+def _progress_reporter(progress: Progress | None) -> Progress:
+    """*progress*, or nothing, called so that a failing callback is traced and
+    does not fail the diff."""
+
+    def report(phase: str, done: int, total: int) -> None:
+        if progress is None:
+            return
+        try:
+            progress(phase, done, total)
+        except Exception as exc:
+            _trace(f"  progress callback failed ({exc!r})")
+
+    return report
 
 
 def _take_new_identifiers(file_diffs: list[FileDiff]) -> dict:
@@ -547,6 +591,7 @@ def _explain(match: MatchResult, new_identifiers: dict) -> dict:
     try:
         return match.explain(ids, ID_EXAMPLES_PER_STEP)
     except Exception as exc:
+        reraise_out_of_memory(exc)
         _trace(f"  could not explain changed IDs ({exc!r})")
         return {}
 
@@ -561,6 +606,7 @@ def _run_matching(
     trip_min_shared_stops: float,
     shape_tolerance_m: float,
     id_matching_dir: Path | None = None,
+    analysis_dir: Path | None = None,
 ) -> tuple[MatchResult | None, dict]:
     """Match entities across the feeds; on failure, diff by ID and say why."""
     from .duckdb_backend import _resolve_spill_base
@@ -590,8 +636,10 @@ def _run_matching(
                 trip_min_shared_stops=trip_min_shared_stops,
                 shape_tolerance_m=shape_tolerance_m,
                 id_matching_dir=id_matching_dir,
+                analysis_dir=analysis_dir,
             )
     except Exception as exc:
+        reraise_out_of_memory(exc)
         _trace(f"  matching failed ({exc!r}) — diffing by ID")
         return None, {"error": str(exc)}
     seconds = round(time.monotonic() - start, 2)

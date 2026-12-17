@@ -8,6 +8,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from ..duckdb_connection import connect, reraise_out_of_memory
 from ..geometry import METERS_PER_DEGREE, sql_path
 from ..gtfs_definitions import get_primary_key
 from ..tracing import _trace
@@ -168,7 +169,7 @@ class FileTranslation:
 class ShapeChange:
     """One shape that changed between the feeds."""
 
-    change: str  # renamed | redrawn | changed | added | deleted
+    change: str  # renamed | adjusted | rerouted | added | deleted
     base_shape_id: str | None
     new_shape_id: str | None
     deviation_m: float | None = None
@@ -209,10 +210,8 @@ class MatchResult:
         """How the changed IDs in *ids* ({kind: new IDs}), and the first
         *per_step* changed IDs of each step, were matched:
         {kind: {new ID: {old_id, how, and the figures behind it}}}."""
-        import duckdb
-
         out: dict[str, dict[str, dict]] = {}
-        with duckdb.connect() as con:
+        with connect() as con:
             for kind, path in self.renamed.items():
                 cursor = con.execute(
                     """
@@ -510,6 +509,7 @@ class MatcherBase:
                 """
             )
         except Exception as exc:
+            reraise_out_of_memory(exc)
             _trace(f"  [matching] could not write {target} ({exc!r})")
             with contextlib.suppress(OSError):
                 target.unlink()

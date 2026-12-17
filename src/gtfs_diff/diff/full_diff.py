@@ -28,6 +28,7 @@ import tempfile
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from ..duckdb_connection import connect, reraise_out_of_memory
 from ..tracing import _trace
 
 if TYPE_CHECKING:
@@ -141,13 +142,12 @@ class FullDiffWriter:
         query = " UNION ALL BY NAME ".join([staged, *extra])
         try:
             if con is None:
-                import duckdb
-
-                with duckdb.connect() as own:
+                with connect() as own:
                     _copy(own, query, self.target)
             else:
                 _copy(con, query, self.target)
         except Exception as exc:
+            reraise_out_of_memory(exc)
             _trace(f"  could not write the full diff to {self.target} ({exc!r})")
             with contextlib.suppress(OSError):
                 self.target.unlink()

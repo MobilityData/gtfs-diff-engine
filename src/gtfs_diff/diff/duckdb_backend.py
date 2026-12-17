@@ -36,6 +36,7 @@ import shutil
 import tempfile
 from typing import TYPE_CHECKING
 
+from ..duckdb_connection import connect, reraise_out_of_memory
 from ..feeds.csv_utils import _is_url, _read_headers, _values_differ
 from ..models import (
     FieldChange,
@@ -243,8 +244,6 @@ def diff_modified_duckdb(
     with the in-memory engine) rather than raising, so one ambiguous file does
     not abort the whole diff.
     """
-    import duckdb
-
     remote = _is_url(base_path) or _is_url(new_path)
 
     # Spill goes to a managed temp dir we delete ourselves, rather than DuckDB's
@@ -256,7 +255,7 @@ def diff_modified_duckdb(
     con = None
     writer: FullDiffWriter | None = None
     try:
-        con = duckdb.connect()
+        con = connect()
         con.execute("SET preserve_insertion_order=true")
         con.execute("PRAGMA threads=1")  # deterministic row_number() line numbers
         con.execute("SET temp_directory=?", [spill_dir])
@@ -367,6 +366,7 @@ def diff_modified_duckdb(
             try:
                 writer = FullDiffWriter(full_diff_dir, file_name, pk_cols)
             except Exception as exc:
+                reraise_out_of_memory(exc)
                 _trace(f"  [{file_name}] could not write the full diff ({exc!r})")
 
         # --- Modified: SQL pre-filters to raw-different rows; Python decides. ---

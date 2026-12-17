@@ -11,15 +11,20 @@ output/
     new/<file>.parquet      every file of the new feed
   diffs/<file>.parquet      every row change of each compared file
   id_matching/<file>.parquet  every ID of each matched entity, and how it was matched
+  analysis/
+    shapes.parquet          one row per shape, with its lines
+    route_shapes.parquet    the shapes each route uses, in each feed
+    route_stops.parquet     the stops each route serves, in each feed
+  manifest.json             every file of the run, written last
 ```
 
 `<file>` is the GTFS file name without `.txt`: `stops.txt` gives `stops.parquet`.
 The flag is off by default; without it, none of these folders is written.
 
-At the start of each run, the `.parquet` files in `diffs/`, `id_matching/`,
-`feeds/base/` and `feeds/new/` are removed, so they only hold the current run's
-files. Nothing else is touched: other files, subfolders and the rest of the
-output folder stay.
+At the start of each run, `manifest.json` and the `.parquet` files in `diffs/`,
+`id_matching/`, `analysis/`, `feeds/base/` and `feeds/new/` are removed, so
+they only hold the current run's files. Nothing else is touched: other files,
+subfolders and the rest of the output folder stay.
 
 A file that cannot be written is reported in the trace and skipped; the diff
 itself never fails because of these files.
@@ -173,3 +178,98 @@ LEFT JOIN 'output/feeds/base/stops.parquet' b ON b.stop_id = m.old_id
 LEFT JOIN 'output/feeds/new/stops.parquet' n ON n.stop_id = m.new_id
 WHERE m.status IN ('base_only', 'new_only');
 ```
+
+## analysis/
+
+Tables for drawing routes and shapes on a map, written with ID matching on (as
+`id_matching/`). Every ID comes as a `base_` and a `new_` pair, each from its
+own feed. A matched entity fills both; one only in a feed fills only its side.
+
+Lines are [Google encoded polylines](https://developers.google.com/maps/documentation/utilities/polylinealgorithm)
+(precision 5), simplified at about 4 m.
+
+### shapes.parquet
+
+One row per shape. A shape matched under a new ID is one row. Rows are ordered
+by shape ID.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `base_shape_id`, `new_shape_id` | `VARCHAR` | The shape |
+| `change` | `VARCHAR` | `same`, `renamed` (same line, new ID), `adjusted` (same path, moved under `--highlight-shape-moved-m`), `rerouted` (a different path somewhere: moved that far or more), `added`, `deleted` |
+| `deviation_m` | `DOUBLE` | How far the line moved at its farthest point. `NULL` for `added` and `deleted` |
+| `base_geom` | `VARCHAR` | The base line. `NULL` for `same`, `renamed` and `added`: draw `new_geom` |
+| `new_geom` | `VARCHAR` | The new line. `NULL` for `deleted` |
+| `added_sections` | `VARCHAR[]` | The new line's stretches at least `--highlight-shape-moved-m` (50 m) from the base line: the new path |
+| `removed_sections` | `VARCHAR[]` | The base line's stretches at least that far from the new line: the abandoned path |
+
+Sections are only set for `rerouted` shapes, so the map and the `shape_moved`
+highlight agree; they are empty otherwise. A section begins and ends at most
+20 m from where the line passes that distance, so it joins the shared part.
+
+### route_shapes.parquet
+
+One row per group of trips with the same route, shape, new direction and new
+headsign.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `base_route_id`, `new_route_id` | `VARCHAR` | The route |
+| `new_direction_id` | `VARCHAR` | The new trip's `direction_id`. `NULL` for a removed trip |
+| `new_trip_headsign` | `VARCHAR` | The new trip's `trip_headsign`. `NULL` when missing or for a removed trip |
+| `base_shape_id`, `new_shape_id` | `VARCHAR` | The shape these trips use |
+| `base_trips`, `new_trips` | `BIGINT` | How many of these trips each feed has |
+
+A matched trip counts in `base_trips` and `new_trips`, a removed trip only in
+`base_trips` and an added trip only in `new_trips`. A shape these trips no
+longer use has `new_trips` = 0; a new one has `base_trips` = 0.
+
+### route_stops.parquet
+
+The same groups of trips, without the shape, one row per stop they serve:
+`base_route_id`, `new_route_id`, `new_direction_id`, `new_trip_headsign`,
+`base_stop_id`, `new_stop_id`, and `base_trips` and `new_trips`, how many of
+these trips stop there in each feed.
+
+Both route tables are ordered by route, so reading one route's rows reads
+little of the file.
+
+Example: a route's old and new paths.
+
+```sql
+SELECT r.new_direction_id, r.new_trip_headsign, r.base_trips, r.new_trips,
+       s.change, s.base_geom, s.new_geom, s.added_sections, s.removed_sections
+FROM 'output/analysis/route_shapes.parquet' r
+JOIN 'output/analysis/shapes.parquet' s
+  ON s.base_shape_id IS NOT DISTINCT FROM r.base_shape_id
+ AND s.new_shape_id IS NOT DISTINCT FROM r.new_shape_id
+WHERE r.new_route_id = '10';
+```
+
+## manifest.json
+
+The CLI writes it after every other file. A reader that finds it can read
+every file it lists. It is written under another name and then renamed, so it
+is never half written.
+
+```json
+{
+  "format_version": 1,
+  "engine_version": "0.4.0",
+  "generated_at": "2026-12-15T14:02:11+00:00",
+  "files": {
+    "analysis/shapes.parquet": {"bytes": 35766, "rows": 537},
+    "diff.json": {"bytes": 81234}
+  }
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `format_version` | Goes up when this folder's layout or a file's columns change in a way readers must know about |
+| `engine_version` | The engine that wrote the folder |
+| `files` | Every file of the run, by path inside the output folder: the Parquet files above, the diff JSON (`-o`), the HTML report and the ID matching summary. `rows` is given for Parquet files only |
+
+A file that could not be written is not listed. When calling `run_diff`
+yourself, write your own files, then call
+`gtfs_diff.visualization.manifest.write_manifest(output_dir, [their paths])`.

@@ -17,7 +17,7 @@ from gtfs_diff.matching import shift_steps
 from gtfs_diff.models import GtfsDiff
 from gtfs_diff.report.html import render_html
 from gtfs_diff.report.shape_points import thin
-from tests.helpers import write_zip
+from tests.helpers import decode_polyline, write_zip
 
 AGENCY = "agency_id,agency_name,agency_url,agency_timezone\nA,Agency,http://a,UTC\n"
 CALENDAR = (
@@ -513,7 +513,7 @@ class TestShapeGeometry:
         run = run_diff(base, new, shape_geometry=True)
         assert [
             (c.change, c.base_shape_id, c.new_shape_id) for c in run.shape_changes
-        ] == [("changed", "SH1", "SH2")]
+        ] == [("rerouted", "SH1", "SH2")]
         change = run.shape_changes[0]
         assert 100 < change.deviation_m < 120
         assert len(change.base_coords) == len(change.new_coords) == 20
@@ -521,9 +521,11 @@ class TestShapeGeometry:
         assert [p[2] for p in change.base_coords] == list(range(20))
 
         counts = run.matching["entities"]["shape"]["changes"]
-        assert counts["changed"] == 1
+        assert counts["rerouted"] == 1
 
-    @pytest.mark.parametrize(("threshold", "kind"), [(50, "redrawn"), (40, "changed")])
+    @pytest.mark.parametrize(
+        ("threshold", "kind"), [(50, "adjusted"), (40, "rerouted")]
+    )
     def test_moved_means_the_shape_moved_highlight(self, tmp_path, threshold, kind):
         """About 45 m apart at the ends: moved only when the highlight says so."""
         base, new = _zips(
@@ -536,13 +538,13 @@ class TestShapeGeometry:
         assert change.change == kind
         assert 40 < change.deviation_m < 50
         moved = [h for h in run.diff.highlights.items if h.code == "shape_moved"]
-        assert len(moved) == (kind == "changed")
+        assert len(moved) == (kind == "rerouted")
         if moved:
             assert moved[0].details["distance_m"] == change.deviation_m
 
     @pytest.mark.parametrize(
         ("shape", "tolerance", "kind"),
-        [("SH1", 1, "same"), ("SH1", 0, "redrawn"), ("SH2", 1, "renamed")],
+        [("SH1", 1, "same"), ("SH1", 0, "adjusted"), ("SH2", 1, "renamed")],
     )
     def test_under_the_tolerance_is_the_same_line(
         self, tmp_path, shape, tolerance, kind
@@ -570,6 +572,32 @@ class TestShapeGeometry:
         run = run_diff(base, new, shape_geometry=True)
         assert run.matching["entities"]["shape"]["changes"]["same"] == 1
         assert run.shape_changes == []
+
+    def test_repeated_points_are_not_sampled(self, tmp_path: Path):
+        """A repeated point is a zero-length segment, which ties with the next
+        one on distance along the line; sampling could snap back to it."""
+        import tempfile
+
+        import duckdb
+
+        from gtfs_diff.matching import MatchResult, _Matcher
+
+        rows = _shape("SH1").splitlines(keepends=True)
+        rows.insert(5, rows[4].rsplit(",", 1)[0] + ",4.5\n")
+        path = tmp_path / "shapes.txt"
+        path.write_text(SHAPES_HEADER + "".join(rows))
+        with duckdb.connect() as con:
+            matcher = _Matcher(
+                con,
+                MatchResult(workdir=tempfile.mkdtemp(dir=tmp_path)),
+                {"shapes.txt": str(path)},
+                {"shapes.txt": str(path)},
+                15.0,
+            )
+            matcher.run(False)
+            assert matcher.q("SELECT count(*) FROM old_pts") == 21
+            assert matcher.q("SELECT count(*) FROM old_seg") == 20
+            assert matcher.q("SELECT max(dev_m) FROM shape_change") == 0
 
     def test_geometry_is_off_by_default(self, tmp_path: Path):
         base, new = _zips(tmp_path, _feed(BASE_TRIPS), _feed(BASE_TRIPS))
@@ -733,7 +761,7 @@ class TestCli:
         )
         assert result.exit_code == 0, result.output
         assert list(tmp_path.glob("*.geojson")) == []
-        assert '"change":"changed"' in (tmp_path / "diff.html").read_text()
+        assert '"change":"rerouted"' in (tmp_path / "diff.html").read_text()
         result = CliRunner().invoke(
             main, [str(base), str(new), "--shape-geometry", "--no-html"]
         )
@@ -1460,7 +1488,7 @@ class TestIdMatchingParquet:
 
     def test_earlier_runs_parquet_files_are_removed(self, tmp_path: Path):
         out = tmp_path / "out"
-        folders = ("diffs", "id_matching", "feeds/base", "feeds/new")
+        folders = ("diffs", "id_matching", "analysis", "feeds/base", "feeds/new")
         for folder in folders:
             (out / folder / "nested").mkdir(parents=True)
             (out / folder / "nested" / "keep.parquet").write_text("not ours")
@@ -1483,3 +1511,185 @@ class TestIdMatchingParquet:
         assert (out / "feeds" / "other").is_dir()
         assert (out / "feeds" / "base" / "stops.parquet").exists()
         assert (out / "keep.parquet").read_text() == "not ours"
+
+
+def _on_line(point: tuple[float, float]) -> bool:
+    """Whether *point* is on the line _shape draws with no offset."""
+    lon, lat = point
+    return abs((lat - 45.5) - (lon + 73.5)) < 2e-5
+
+
+class TestAnalysisParquet:
+    """With generate_visualization_files, the tables for drawing routes and
+    shapes are written to <output_dir>/analysis/."""
+
+    _rows = staticmethod(TestIdMatchingParquet._rows)
+
+    def _run(self, tmp_path: Path, base: dict, new: dict, **kwargs) -> Path:
+        out = tmp_path / "out"
+        run_diff(
+            *_zips(tmp_path, base, new),
+            generate_visualization_files=True,
+            output_dir=out,
+            **kwargs,
+        )
+        return out / "analysis"
+
+    def test_moved_shape_with_a_new_id(self, tmp_path: Path):
+        folder = self._run(
+            tmp_path,
+            _feed(BASE_TRIPS),
+            _feed(BASE_TRIPS, shape="SH9", shape_offset=0.001),
+        )
+
+        assert sorted(p.name for p in folder.iterdir()) == [
+            "route_shapes.parquet",
+            "route_stops.parquet",
+            "shapes.parquet",
+        ]
+        columns, rows = self._rows(folder / "shapes.parquet")
+        assert columns == [
+            "base_shape_id",
+            "new_shape_id",
+            "change",
+            "deviation_m",
+            "base_geom",
+            "new_geom",
+            "added_sections",
+            "removed_sections",
+        ]
+        ((base_id, new_id, change, deviation, base, new, added, removed),) = rows
+        assert (base_id, new_id, change) == ("SH1", "SH9", "rerouted")
+        assert 100 < deviation < 120
+        # Straight lines, simplified to their ends.
+        assert decode_polyline(base) == [(-73.5, 45.5), (-73.481, 45.519)]
+        assert decode_polyline(new) == [(-73.5, 45.501), (-73.481, 45.52)]
+        # Every point is over 50 m from the other line.
+        assert added == [new]
+        assert removed == [base]
+
+    def test_sections_are_the_detour(self, tmp_path: Path):
+        """Points 8 to 11 moved about 190 m away from the line."""
+        new = _feed(BASE_TRIPS)
+        new["shapes.txt"] = SHAPES_HEADER + "".join(
+            f"SH1,{45.5 + i * 0.001 + (0.003 if 8 <= i <= 11 else 0):.6f},"
+            f"{-73.5 + i * 0.001:.6f},{i}\n"
+            for i in range(20)
+        )
+        folder = self._run(tmp_path, _feed(BASE_TRIPS), new)
+
+        ((_, _, change, _, base, new, added, removed),) = self._rows(
+            folder / "shapes.parquet"
+        )[1]
+        assert change == "rerouted"
+        assert len(decode_polyline(base)) == 2
+        assert len(decode_polyline(new)) == 6
+        (added,), (removed,) = added, removed
+        # From just before the detour to just after it: between points 7 and
+        # 8, and 11 and 12.
+        for section in (decode_polyline(added), decode_polyline(removed)):
+            assert -73.493 < section[0][0] < -73.492
+            assert -73.489 < section[-1][0] < -73.488
+        assert all(_on_line(p) for p in decode_polyline(removed))
+        assert not _on_line(decode_polyline(added)[1])
+
+    def test_unchanged_added_and_deleted_shapes(self, tmp_path: Path):
+        base, new = _feed(BASE_TRIPS), _feed(BASE_TRIPS)
+        base["shapes.txt"] += _shape("OLD", 0.1)
+        new["shapes.txt"] += "".join(
+            f"NEW,{46.5 + i * 0.001:.6f},-74.5,{i}\n" for i in range(10)
+        )
+        folder = self._run(tmp_path, base, new)
+
+        rows = self._rows(folder / "shapes.parquet")[1]
+        assert [r[:4] for r in rows] == [
+            (None, "NEW", "added", None),
+            ("OLD", None, "deleted", None),
+            ("SH1", "SH1", "same", 0.0),
+        ]
+        added, deleted, same = rows
+        assert decode_polyline(added[5]) == [(-74.5, 46.5), (-74.5, 46.509)]
+        assert added[4] is None
+        assert decode_polyline(deleted[4]) == [(-73.5, 45.6), (-73.481, 45.619)]
+        assert deleted[5] is None
+        # An unchanged line is drawn once, from the new feed.
+        assert same[4] is None
+        assert decode_polyline(same[5]) == [(-73.5, 45.5), (-73.481, 45.519)]
+        assert all(r[6:] == ([], []) for r in rows)
+
+    def test_route_tables_pair_new_ids(self, tmp_path: Path):
+        base, new = TestIdMatchingParquet()._feeds(tmp_path)
+        out = tmp_path / "out"
+        run_diff(base, new, generate_visualization_files=True, output_dir=out)
+
+        columns, rows = self._rows(out / "analysis" / "route_shapes.parquet")
+        assert columns == [
+            "base_route_id",
+            "new_route_id",
+            "new_direction_id",
+            "new_trip_headsign",
+            "base_shape_id",
+            "new_shape_id",
+            "base_trips",
+            "new_trips",
+        ]
+        assert rows == [("R1", "R9", "0", None, "SH1", "SH9", 2, 2)]
+        columns, rows = self._rows(out / "analysis" / "route_stops.parquet")
+        assert columns[4:6] == ["base_stop_id", "new_stop_id"]
+        assert rows == [
+            ("R1", "R9", "0", None, "S1", "N1", 2, 2),
+            ("R1", "R9", "0", None, "S2", "N2", 2, 2),
+        ]
+
+    def test_route_tables_count_matched_removed_and_added_trips(self, tmp_path: Path):
+        """T1 stays, T2 is removed, T3 is added on a new shape and stop."""
+        new = _feed([("T1", "08")])
+        new["trips.txt"] = (
+            "route_id,service_id,trip_id,direction_id,shape_id,trip_headsign\n"
+            "R1,WK,T1,0,SH1,\n"
+            "R1,WK,T3,1,SH2,Downtown\n"
+        )
+        new["stop_times.txt"] += (
+            "T3,S2,1,15:00:00,15:00:00\nT3,S3,2,15:10:00,15:10:00\n"
+        )
+        new["stops.txt"] += "S3,Third,45.52000,-73.52000\n"
+        new["shapes.txt"] += _shape("SH2", 0.01)
+        folder = self._run(tmp_path, _feed(BASE_TRIPS), new)
+
+        assert self._rows(folder / "route_shapes.parquet")[1] == [
+            ("R1", "R1", "0", None, "SH1", "SH1", 1, 1),
+            ("R1", "R1", "1", "Downtown", None, "SH2", 0, 1),
+            # A removed trip has no new direction or headsign.
+            ("R1", "R1", None, None, "SH1", "SH1", 1, 0),
+        ]
+        assert self._rows(folder / "route_stops.parquet")[1] == [
+            ("R1", "R1", "0", None, "S1", "S1", 1, 1),
+            ("R1", "R1", "0", None, "S2", "S2", 1, 1),
+            ("R1", "R1", "1", "Downtown", "S2", "S2", 0, 1),
+            ("R1", "R1", "1", "Downtown", None, "S3", 0, 1),
+            ("R1", "R1", None, None, "S1", "S1", 1, 0),
+            ("R1", "R1", None, None, "S2", "S2", 1, 0),
+        ]
+
+    @pytest.mark.parametrize(
+        "kwargs",
+        [{}, {"id_matching": False, "generate_visualization_files": True}],
+        ids=["flag_off", "id_matching_off"],
+    )
+    def test_not_written(self, tmp_path: Path, kwargs):
+        out = tmp_path / "out"
+        base, new = _zips(tmp_path, _feed(BASE_TRIPS), _feed(BASE_TRIPS))
+        run_diff(base, new, output_dir=out, **kwargs)
+        assert not (out / "analysis").exists()
+
+    def test_write_failure_does_not_fail_the_diff(self, tmp_path: Path):
+        out = tmp_path / "out"
+        out.mkdir()
+        (out / "analysis").write_text("not a folder")
+        base, new = TestIdMatchingParquet()._feeds(tmp_path)
+
+        run = run_diff(base, new, generate_visualization_files=True, output_dir=out)
+
+        assert run.matching["entities"]["trip"]["matched_new_id"] == 2
+        assert (out / "id_matching" / "trips.parquet").exists()
+        assert (out / "analysis").read_text() == "not a folder"

@@ -7,6 +7,7 @@ from pathlib import Path
 
 import duckdb
 
+from ..duckdb_connection import connect, reraise_out_of_memory
 from ..feeds.sources import FeedHandle, _materialized_path
 from ..tracing import _trace
 
@@ -29,7 +30,7 @@ def write_feeds_parquet(
     paths per side.
     """
     written: dict[str, list[Path]] = {}
-    with duckdb.connect() as con:
+    with connect() as con:
         if any(
             meta.url is not None
             for handle in (base_handle, new_handle)
@@ -49,6 +50,7 @@ def write_feeds_parquet(
                             continue
                         _write_parquet(con, source, target)
                 except Exception as exc:
+                    reraise_out_of_memory(exc)
                     _trace(f"  could not write {side} {name} as Parquet ({exc!r})")
                     with contextlib.suppress(OSError):
                         target.unlink()

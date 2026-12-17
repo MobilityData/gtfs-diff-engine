@@ -20,7 +20,7 @@ from .core import (
 class ShapesMixin:
     # -- shapes -------------------------------------------------------------
 
-    # A matched shape this far apart somewhere counts as moved ('changed').
+    # A matched shape this far apart somewhere counts as 'rerouted'.
     shape_moved_m: float = DEFAULT_SHAPE_MOVED_M
     # Closer than this everywhere counts as the same line ('same', 'renamed').
     shape_tolerance_m: float = DEFAULT_SHAPE_TOLERANCE_M
@@ -82,12 +82,17 @@ class ShapesMixin:
             FROM {side}_pts GROUP BY shape_id
             """
         )
+        # Zero-length segments (a point repeated) are left out: they tie on cum
+        # with the next segment, and the samples' ASOF join could pick them.
         self.con.execute(
             f"""
             CREATE TABLE {side}_seg AS
-            SELECT shape_id, cum, lat, lon, lead(cum) OVER w AS next_cum,
-                   lead(lat) OVER w AS next_lat, lead(lon) OVER w AS next_lon
-            FROM {side}_pts WINDOW w AS (PARTITION BY shape_id ORDER BY seq)
+            SELECT * FROM (
+                SELECT shape_id, cum, lat, lon, lead(cum) OVER w AS next_cum,
+                       lead(lat) OVER w AS next_lat, lead(lon) OVER w AS next_lon
+                FROM {side}_pts WINDOW w AS (PARTITION BY shape_id ORDER BY seq)
+            )
+            WHERE next_cum IS NULL OR next_cum > cum
             """
         )
         last = SHAPE_SAMPLES - 1
@@ -240,7 +245,7 @@ class ShapesMixin:
 
     def classify_shapes(self, geometry: bool) -> None:
         """Count shapes by kind of change, and list them when *geometry*.
-        'changed' uses the shape_moved highlight's test; lines within
+        'rerouted' uses the shape_moved highlight's test; lines within
         shape_tolerance_m of each other are the same line."""
         self.shape_gaps()
         gap = "coalesce(g.gap_m, p.dev_m)"
@@ -254,8 +259,8 @@ class ShapesMixin:
             SELECT CASE
                        WHEN {same_line} AND p.old_id = p.new_id THEN 'same'
                        WHEN {same_line} THEN 'renamed'
-                       WHEN {gap} < {float(self.shape_moved_m)} THEN 'redrawn'
-                       ELSE 'changed'
+                       WHEN {gap} < {float(self.shape_moved_m)} THEN 'adjusted'
+                       ELSE 'rerouted'
                    END AS change,
                    p.old_id, p.new_id, coalesce(g.gap_m, p.dev_m) AS dev_m,
                    o.length_m AS old_len, n.length_m AS new_len,
@@ -281,7 +286,7 @@ class ShapesMixin:
         )
         self.shape_counts = {
             k: counts.get(k, 0)
-            for k in ("same", "renamed", "redrawn", "changed", "added", "deleted")
+            for k in ("same", "renamed", "adjusted", "rerouted", "added", "deleted")
         }
         if geometry:
             self.result.shape_changes = self.shape_geometry()
@@ -326,8 +331,8 @@ class ShapesMixin:
             LEFT JOIN old_coords oc ON oc.shape_id = c.old_id
             LEFT JOIN new_coords nc ON nc.shape_id = c.new_id
             WHERE c.change <> 'same'
-            ORDER BY CASE c.change WHEN 'changed' THEN 0 WHEN 'added' THEN 1
-                     WHEN 'deleted' THEN 2 WHEN 'redrawn' THEN 3 ELSE 4 END,
+            ORDER BY CASE c.change WHEN 'rerouted' THEN 0 WHEN 'added' THEN 1
+                     WHEN 'deleted' THEN 2 WHEN 'adjusted' THEN 3 ELSE 4 END,
                      c.dev_m DESC NULLS LAST, coalesce(c.old_id, c.new_id)
             """
         ).fetchall()

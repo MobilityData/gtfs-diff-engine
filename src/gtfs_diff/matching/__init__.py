@@ -18,9 +18,11 @@ import tempfile
 import time
 from pathlib import Path
 
+from ..duckdb_connection import connect
 from ..feeds.csv_utils import _is_url
 from ..highlights import find_highlights
 from ..tracing import _trace
+from ..visualization.analysis import write_analysis_files
 from .core import (
     DEFAULT_SHAPE_TOLERANCE_M,
     DEFAULT_TRIP_MAX_SHIFT_MIN,
@@ -89,6 +91,7 @@ def match_feeds(
     trip_min_shared_stops: float = DEFAULT_TRIP_MIN_SHARED_STOPS,
     shape_tolerance_m: float = DEFAULT_SHAPE_TOLERANCE_M,
     id_matching_dir: str | Path | None = None,
+    analysis_dir: str | Path | None = None,
 ) -> MatchResult:
     """Match the entities of two feeds given ``{file name: path or URL}`` per side.
 
@@ -103,13 +106,13 @@ def match_feeds(
     highlights.
     With *id_matching_dir*, every ID of each kind and how it was
     matched is written there as Parquet (see ``MatcherBase.export_id_matching``);
-    if matching fails, the files written are removed.
+    if matching fails, the files written are removed. With *analysis_dir*, the
+    tables for drawing routes and shapes are written there (see
+    :func:`gtfs_diff.visualization.analysis.write_analysis_files`).
     """
-    import duckdb
-
     workdir = tempfile.mkdtemp(prefix="gtfs_match_", dir=spill_dir)
     result = MatchResult(workdir=workdir)
-    con = duckdb.connect()
+    con = connect()
     try:
         con.execute("SET temp_directory=?", [str(Path(workdir) / "spill")])
         if any(_is_url(p) for p in [*base_paths.values(), *new_paths.values()]):
@@ -123,7 +126,7 @@ def match_feeds(
             trip_max_shift_min,
             trip_min_shared_stops,
         )
-        # Shapes moved this far are 'changed', matching the shape_moved highlight.
+        # Shapes moved this far are 'rerouted', matching the shape_moved highlight.
         if highlights is not None:
             matcher.shape_moved_m = highlights["shape_moved_m"]
         matcher.shape_tolerance_m = shape_tolerance_m
@@ -135,6 +138,13 @@ def match_feeds(
             result.highlights = find_highlights(matcher, **highlights)
             _trace(
                 f"  [matching] {len(result.highlights):,} notable highlights "
+                f"in {time.monotonic() - start:.1f}s"
+            )
+        if analysis_dir is not None:
+            start = time.monotonic()
+            written = write_analysis_files(matcher, Path(analysis_dir))
+            _trace(
+                f"  [matching] {len(written)} analysis file(s) "
                 f"in {time.monotonic() - start:.1f}s"
             )
     except Exception:

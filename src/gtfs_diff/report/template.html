@@ -285,7 +285,7 @@ table.ids td.fig { color: var(--muted); }
 .thumb .tt { margin-top: 8px; font: 620 12px var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .thumb .tm { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .thumb .tm b { font-weight: 620; }
-.tag-changed { color: var(--mod); } .tag-added { color: var(--add); } .tag-deleted { color: var(--del); } .tag-redrawn, .tag-renamed { color: var(--ink-2); }
+.tag-rerouted { color: var(--mod); } .tag-added { color: var(--add); } .tag-deleted { color: var(--del); } .tag-adjusted, .tag-renamed { color: var(--ink-2); }
 .ln { fill: none; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
 .ln.case { stroke: var(--casing); }
 .ln.same { stroke: var(--same); }
@@ -859,10 +859,10 @@ function changesSection() {
   return sec;
 }
 
-const SHAPE_ORDER = ["changed", "redrawn", "added", "deleted", "renamed"];
-const SHAPE_LABEL = { changed: "Moved", redrawn: "Edited", added: "Added", deleted: "Deleted", renamed: "Renamed" };
+const SHAPE_ORDER = ["rerouted", "adjusted", "added", "deleted", "renamed"];
+const SHAPE_LABEL = { rerouted: "Rerouted", adjusted: "Adjusted", added: "Added", deleted: "Deleted", renamed: "Renamed" };
 const MOVED_M = (D.highlight_parameters || {}).shape_moved_m ?? (D.metadata.parameters || {}).highlight_shape_moved_m;
-const SHAPE_FILTER = { changed: `Moved ${fmt(MOVED_M)} m or more`, redrawn: `Edited, under ${fmt(MOVED_M)} m`, added: "Added", deleted: "Deleted", renamed: "Renamed only" };
+const SHAPE_FILTER = { rerouted: `Rerouted, ${fmt(MOVED_M)} m or more`, adjusted: `Adjusted, under ${fmt(MOVED_M)} m`, added: "Added", deleted: "Deleted", renamed: "Renamed only" };
 const byChange = (x, y) => SHAPE_ORDER.indexOf(x.change) - SHAPE_ORDER.indexOf(y.change) || (y.dev ?? -1) - (x.dev ?? -1);
 
 function shapeTeaser() {
@@ -1444,7 +1444,7 @@ function shapeSvg(item, big, focus, box) {
   }
   // Rings: each place a highlighted shape moved MOVED_M or more.
   const halos = sv("g");
-  if (!big && item.change === "changed" && a.length > 1 && b.length > 1) {
+  if (!big && item.change === "rerouted" && a.length > 1 && b.length > 1) {
     const w = fr.vb[2], places = [];
     for (const [coords, other] of [[a, b], [b, a]]) {
       let cur = null;
@@ -1647,7 +1647,7 @@ function shapeLegend() {
     el("span", {}, lineSwatch("same"), "Same in both"), el("span", {}, lineSwatch("old"), "Only in the old shape"),
     el("span", {}, lineSwatch("new", true), "Only in the new shape"),
     el("span", {}, lineSwatch("old", false, true), `Thick: more than ${FAR_M} m apart`),
-    D.shapes && D.shapes.counts.changed ? el("span", {}, ringSwatch(), `Ring: moved ${fmt(MOVED_M)} m or more`) : null);
+    D.shapes && D.shapes.counts.rerouted ? el("span", {}, ringSwatch(), `Ring: moved ${fmt(MOVED_M)} m or more`) : null);
 }
 
 const thumbCache = new Map();
@@ -1655,7 +1655,7 @@ function thumb(i, list) {
   let svg = thumbCache.get(i);
   if (!svg) { svg = shapeSvg(i, false, false, { pw: 4, ph: 3 }); thumbCache.set(i, svg); }
   const gap = shapeGap(i);
-  const lead = (i.change === "changed" || i.change === "redrawn") && gap != null
+  const lead = (i.change === "rerouted" || i.change === "adjusted") && gap != null
     ? `${SHAPE_LABEL[i.change]} ${gap < 0.05 ? "0 m" : metres(gap)}` : SHAPE_LABEL[i.change];
   const rest = [i.route ? `route ${i.route}` : null, i.change === "added" || i.change === "deleted" ? shapeSummary(i) : null].filter(Boolean);
   return el("button", { class: "thumb", title: `Open ${shapeTitle(i)} on a map`, onclick: () => openMap(list.map(item => ({ item })), list.indexOf(i)) },

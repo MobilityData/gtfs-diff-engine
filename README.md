@@ -22,7 +22,7 @@ The output conforms to the **GTFS Diff v2 schema** maintained by MobilityData:
 - **ID matching** — pairs entities by content, so regenerated IDs are not reported as changes ([docs/id_matching.md](docs/id_matching.md))
 - **Notable highlights** — what to check first, such as removed stops or days without trips ([docs/highlights.md](docs/highlights.md))
 - **HTML report** — one offline page next to the JSON, with optional shape maps (`--shape-geometry`) ([docs/html_report.md](docs/html_report.md))
-- **Visualization files** — both feeds, each file's full uncapped diff and every ID matching as Parquet (`--generate-visualization-files`) ([docs/visualization_files.md](docs/visualization_files.md))
+- **Visualization files** — both feeds, each file's full uncapped diff, every ID matching and tables for drawing routes and shapes as Parquet (`--generate-visualization-files`) ([docs/visualization_files.md](docs/visualization_files.md))
 - **CLI and Python API** — use as a command-line tool or import directly in your code
 
 ## Installation
@@ -165,7 +165,11 @@ Options:
                                   column. Applied on top of --cap.  [default:
                                   100; x>=0]
   --generate-visualization-files  After the diff, also generate visualization
-                                  files in --output-dir. Off by default.
+                                  files in --output-dir, and manifest.json
+                                  last. Off by default.
+  --duckdb-memory-limit SIZE      Cap each DuckDB connection at SIZE, such as
+                                  2GB. Default: 80% of the machine's memory.
+                                  Python's own memory is not capped.
   --help                          Show this message and exit.
 ```
 
@@ -185,9 +189,13 @@ gtfs-diff -o diff.json base.zip new.zip
 gtfs-diff --output-dir results -o diff.json base.zip new.zip
 
 # Also write Parquet for visualizing the diff in results/: both feeds
-# (feeds/base/, feeds/new/), every row change (diffs/) and every ID matching
-# (id_matching/); see docs/visualization_files.md
+# (feeds/base/, feeds/new/), every row change (diffs/), every ID matching
+# (id_matching/) and route and shape tables (analysis/), then manifest.json;
+# see docs/visualization_files.md
 gtfs-diff --output-dir results --generate-visualization-files base.zip new.zip
+
+# Cap DuckDB's memory at 2 GB; it spills to disk past that
+gtfs-diff --duckdb-memory-limit 2GB base.zip new.zip
 
 # Compare public HTTP(S) folder feeds; auto-discovers known GTFS files
 gtfs-diff https://storage.googleapis.com/example/base \
@@ -300,7 +308,15 @@ def diff_feeds(
 `highlight_fare_changed_pct` (see the CLI options), and
 `generate_visualization_files` with `output_dir` (default `"output"`), which
 write the Parquet files described in
-[docs/visualization_files.md](docs/visualization_files.md). It returns a
+[docs/visualization_files.md](docs/visualization_files.md), and
+`duckdb_memory_limit` (the CLI's `--duckdb-memory-limit`). Past the limit,
+DuckDB spills to disk. If it still runs out, the run raises
+`duckdb.OutOfMemoryException` rather than skip a step, so a caller can retry
+with more memory. It also takes
+`progress`, called as each step starts with `(phase, done, total)`: `done` of
+the run's `total` steps are finished. Phases come in this order: `matching`
+(one step), `files` (one step per file), `visualization` (one step), then
+`done`. A callback that raises does not fail the diff. It returns a
 `DiffRun`:
 
 | Field | Holds |
@@ -476,7 +492,7 @@ For modified files, `stats.rows_changed_percentage` is the percentage of rows th
 
 ### Environment variables
 
-- `GTFS_DIFF_DUCKDB_TMPDIR`: optional base directory for DuckDB's on-disk spill files when the DuckDB backend handles large eligible files (50 MB+ by default). Set this to a volume with enough free space if the system temp directory (for example, `/tmp`) is too small for multi-gigabyte feed comparisons. A leading `~` is expanded and the directory is created if needed. If unset or blank, the engine uses the system temp directory.
+- `GTFS_DIFF_DUCKDB_TMPDIR`: optional base directory for DuckDB's on-disk spill files: large eligible files (50 MB+ by default), ID matching, and any DuckDB work past `--duckdb-memory-limit`. Set this to a volume with enough free space if the system temp directory (for example, `/tmp`) is too small for multi-gigabyte feed comparisons. A leading `~` is expanded and the directory is created if needed. If unset or blank, the engine uses the system temp directory.
 
 ## Memory Efficiency
 

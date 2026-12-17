@@ -6,6 +6,7 @@ import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, TextIO
 
+from ..duckdb_connection import reraise_out_of_memory
 from ..feeds.csv_utils import (
     DuplicatePrimaryKeyError,
     MissingPrimaryKeyError,
@@ -135,6 +136,7 @@ def _write_full_diff(
                 writer.modified(key, b_line, n_line, field_changes)
             writer.write()
     except Exception as exc:
+        reraise_out_of_memory(exc)
         _trace(f"  [{file_name}] could not write the full diff ({exc!r})")
 
 
@@ -269,6 +271,7 @@ def _maybe_diff_modified_duckdb(
                 full_diff_dir=full_diff_dir,
             )
     except Exception as exc:  # pragma: no cover - defensive fallback
+        reraise_out_of_memory(exc)
         _trace(
             f"  [{file_name}] duckdb backend failed ({exc!r}) — "
             f"falling back to in-memory engine"

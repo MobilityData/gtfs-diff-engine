@@ -144,13 +144,13 @@ Trip example, from Transport for NSW:
 
 `declined`: trips that had a candidate but no unambiguous pair.
 
-Shapes count `same`, `renamed` (new ID), `redrawn` (under 50 m apart),
-`changed` (50 m or more apart), `added` and `deleted`. The distance is measured
-on every point of both shapes, and the threshold is `--highlight-shape-moved-m`,
-so `changed` shapes are exactly the `shape_moved` highlights. Lines under
+Shapes count `same`, `renamed` (new ID), `adjusted` (under 50 m apart: the
+same path, drawn differently), `rerouted` (50 m or more apart: a different path
+somewhere), `added` and `deleted`. The distance is measured on every point of
+both shapes, and the threshold is `--highlight-shape-moved-m`, so `rerouted`
+shapes are exactly the `shape_moved` highlights. Lines under
 `--shape-tolerance-m` (1 m) apart count as the same line, `same` or `renamed`,
-so export rounding is not an edit. The report calls `redrawn` "edited" and
-`changed` "moved".
+so export rounding is not an edit.
 
 ### Each changed ID
 

@@ -26,7 +26,7 @@ HTML_ROW_CAP = 100
 HTML_SHAPE_CAP = 100
 # Notable highlights shown per kind; the rest are counted ("and 12 more").
 HTML_HIGHLIGHTS_SHOWN = 5
-DRAWN_ORDER = ("changed", "added", "deleted", "redrawn")
+DRAWN_ORDER = ("rerouted", "added", "deleted", "adjusted")
 
 
 def render_html(

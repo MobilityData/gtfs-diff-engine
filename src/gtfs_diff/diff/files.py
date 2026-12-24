@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
+from pathlib import Path
 from typing import TYPE_CHECKING, TextIO
 
+from ..duckdb_connection import reraise_out_of_memory
 from ..feeds.csv_utils import (
     DuplicatePrimaryKeyError,
     MissingPrimaryKeyError,
@@ -30,6 +32,7 @@ from ..models import (
     RowModified,
 )
 from ..tracing import _trace
+from ..write_failures import record_write_failure
 from .full_diff import FullDiffWriter
 from .helpers import (
     _assemble_modified_file_diff,
@@ -47,8 +50,6 @@ from .helpers import (
 )
 
 if TYPE_CHECKING:
-    from pathlib import Path
-
     from ..matching import FileTranslation
 
 
@@ -118,7 +119,7 @@ def _write_full_diff(
     modified_candidates: list,
 ) -> None:
     """Write the in-memory engine's full diff of one file (see full_diff).
-    A failure is traced and does not fail the diff."""
+    A failure is recorded and does not fail the diff."""
     try:
         with FullDiffWriter(full_diff_dir, file_name, pk_cols) as writer:
             # Base-side keys are as published; new-side ones may be translated
@@ -135,7 +136,12 @@ def _write_full_diff(
                 writer.modified(key, b_line, n_line, field_changes)
             writer.write()
     except Exception as exc:
-        _trace(f"  [{file_name}] could not write the full diff ({exc!r})")
+        reraise_out_of_memory(exc)
+        record_write_failure(
+            full_diff_dir / (Path(file_name).stem + ".parquet"),
+            repr(exc),
+            f"  [{file_name}] could not write the full diff ({exc!r})",
+        )
 
 
 def _diff_file_added(
@@ -269,6 +275,7 @@ def _maybe_diff_modified_duckdb(
                 full_diff_dir=full_diff_dir,
             )
     except Exception as exc:  # pragma: no cover - defensive fallback
+        reraise_out_of_memory(exc)
         _trace(
             f"  [{file_name}] duckdb backend failed ({exc!r}) — "
             f"falling back to in-memory engine"

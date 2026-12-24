@@ -21,6 +21,7 @@ from gtfs_diff.matching import (
     DEFAULT_TRIP_MIN_SHARED_STOPS,
 )
 from gtfs_diff.report.html import HTML_ROW_CAP, render_html
+from gtfs_diff.visualization.manifest import write_manifest
 
 # Above the column count of any GTFS file, so a capped file can still show
 # modified rows for every changed column.
@@ -260,8 +261,17 @@ def _check_cap(value: int | None) -> int | None:
     is_flag=True,
     default=False,
     help=(
-        "After the diff, also generate visualization files in --output-dir. "
-        "Off by default."
+        "After the diff, also generate visualization files in --output-dir, "
+        "and manifest.json last. Off by default."
+    ),
+)
+@click.option(
+    "--duckdb-memory-limit",
+    default=None,
+    metavar="SIZE",
+    help=(
+        "Cap each DuckDB connection at SIZE, such as 2GB. Default: 80% of the "
+        "machine's memory. Python's own memory is not capped."
     ),
 )
 def main(
@@ -293,6 +303,7 @@ def main(
     no_html: bool,
     html_cap: int,
     generate_visualization_files: bool,
+    duckdb_memory_limit: str | None,
 ) -> None:
     """Compare two GTFS feeds and output a JSON diff.
 
@@ -379,6 +390,7 @@ def main(
             shape_tolerance_m=shape_tolerance_m,
             generate_visualization_files=generate_visualization_files,
             output_dir=output_dir,
+            duckdb_memory_limit=duckdb_memory_limit,
         )
     except Exception as exc:
         click.echo(f"Error: {exc}", err=True)
@@ -387,10 +399,12 @@ def main(
     result = run.diff
     json_str = diff_json(result, pretty)
 
+    written: list[Path] = []
     if output is not None:
         try:
             output.parent.mkdir(parents=True, exist_ok=True)
             output.write_text(json_str, encoding="utf-8")
+            written.append(output)
         except OSError as exc:
             click.echo(f"Error writing output: {exc}", err=True)
             sys.exit(1)
@@ -410,12 +424,23 @@ def main(
                 render_html(run, row_cap=html_cap),
                 encoding="utf-8",
             )
+            written.append(path)
             click.echo(f"HTML report written to {path}", err=True)
         if run.matching is not None:
             path = stem.with_name(stem.name + ".matching.json")
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps(run.matching, indent=2), encoding="utf-8")
+            written.append(path)
             click.echo(f"ID matching summary written to {path}", err=True)
+        if generate_visualization_files:
+            path = write_manifest(output_dir, written, run.write_failures)
+            click.echo(f"Manifest written to {path}", err=True)
+            if run.write_failures:
+                click.echo(
+                    f"Warning: {len(run.write_failures)} visualization file(s) "
+                    "could not be written; see errors in the manifest",
+                    err=True,
+                )
     except OSError as exc:
         click.echo(f"Error writing output: {exc}", err=True)
         sys.exit(1)

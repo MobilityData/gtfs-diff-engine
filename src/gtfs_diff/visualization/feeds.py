@@ -9,7 +9,7 @@ import duckdb
 
 from ..duckdb_connection import connect, reraise_out_of_memory
 from ..feeds.sources import FeedHandle, _materialized_path
-from ..tracing import _trace
+from ..write_failures import record_write_failure
 
 FEEDS_DIR = "feeds"
 
@@ -25,7 +25,7 @@ def write_feeds_parquet(
     """Write every file of both feeds as ``<out_dir>/feeds/<side>/<name>.parquet``.
 
     Every column is text, as in the feed, with the header names stripped of
-    the BOM and surrounding spaces. A file that cannot be read is traced and
+    the BOM and surrounding spaces. A file that cannot be read is recorded and
     skipped, so one bad file does not stop the others. Returns the written
     paths per side.
     """
@@ -51,7 +51,11 @@ def write_feeds_parquet(
                         _write_parquet(con, source, target)
                 except Exception as exc:
                     reraise_out_of_memory(exc)
-                    _trace(f"  could not write {side} {name} as Parquet ({exc!r})")
+                    record_write_failure(
+                        target,
+                        repr(exc),
+                        f"  could not write {side} {name} as Parquet ({exc!r})",
+                    )
                     with contextlib.suppress(OSError):
                         target.unlink()
                     continue

@@ -433,8 +433,14 @@ def main(
             written.append(path)
             click.echo(f"ID matching summary written to {path}", err=True)
         if generate_visualization_files:
-            path = write_manifest(output_dir, written)
+            path = write_manifest(output_dir, written, run.write_failures)
             click.echo(f"Manifest written to {path}", err=True)
+            if run.write_failures:
+                click.echo(
+                    f"Warning: {len(run.write_failures)} visualization file(s) "
+                    "could not be written; see errors in the manifest",
+                    err=True,
+                )
     except OSError as exc:
         click.echo(f"Error writing output: {exc}", err=True)
         sys.exit(1)

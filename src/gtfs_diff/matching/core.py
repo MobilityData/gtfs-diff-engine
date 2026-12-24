@@ -12,6 +12,7 @@ from ..duckdb_connection import connect, reraise_out_of_memory
 from ..geometry import METERS_PER_DEGREE, sql_path
 from ..gtfs_definitions import get_primary_key
 from ..tracing import _trace
+from ..write_failures import record_write_failure
 
 STOP_RADIUS_M = 5.0
 # Longitude cells are widened so neighbouring cells cover the radius up to ~72°.
@@ -477,7 +478,7 @@ class MatcherBase:
         One row per ID: ``old_id`` / ``new_id`` (``NULL`` on the side it is
         missing from), ``status`` (``same_id``, ``new_id``, ``base_only`` or
         ``new_only``), ``how`` it was matched, and the figures behind the
-        match (as in :meth:`export_renamed`). A failure is traced and does not
+        match (as in :meth:`export_renamed`). A failure is recorded and does not
         fail the matching.
         """
         target = self.id_matching_dir / (Path(ENTITY_FILES[kind]).stem + ".parquet")
@@ -510,7 +511,9 @@ class MatcherBase:
             )
         except Exception as exc:
             reraise_out_of_memory(exc)
-            _trace(f"  [matching] could not write {target} ({exc!r})")
+            record_write_failure(
+                target, repr(exc), f"  [matching] could not write {target} ({exc!r})"
+            )
             with contextlib.suppress(OSError):
                 target.unlink()
             return

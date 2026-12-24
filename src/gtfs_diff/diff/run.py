@@ -52,11 +52,17 @@ from ..visualization import (
     generate_visualization_files as write_visualization_files,
 )
 from ..visualization.analysis import ANALYSIS_DIR
+from ..visualization.feeds import FEEDS_DIR
 from ..visualization.manifest import (
     FULL_DIFF_DIR,
     ID_MATCHING_DIR,
     MANIFEST_NAME,
     PARQUET_DIRS,
+)
+from ..write_failures import (
+    WriteFailure,
+    collect_write_failures,
+    record_write_failure,
 )
 from .files import DEFAULT_LARGE_FILE_THRESHOLD_BYTES, _diff_file
 from .helpers import (
@@ -76,7 +82,8 @@ Progress = Callable[[str, int, int], None]
 def _clear_parquet_files(folder: Path) -> None:
     """Remove the Parquet files directly in *folder*, which an earlier run
     wrote. Other files and subfolders are kept. A failure is traced and does
-    not fail the diff."""
+    not fail the diff; it is recorded, so the manifest does not list the file
+    as this run's."""
     if not folder.is_dir():
         return
     for path in folder.glob("*.parquet"):
@@ -84,7 +91,11 @@ def _clear_parquet_files(folder: Path) -> None:
             if not path.is_dir():
                 path.unlink()
         except OSError as exc:
-            _trace(f"  could not remove {path} ({exc!r})")
+            record_write_failure(
+                path,
+                f"could not remove the earlier run's file: {exc!r}",
+                f"  could not remove {path} ({exc!r})",
+            )
 
 
 def _read_schema_version() -> str:
@@ -228,6 +239,9 @@ class DiffRun:
     id_matches: dict[str, dict[str, dict]] = field(default_factory=dict)
     # Time the run took, from opening the feeds to the finished diff.
     duration_seconds: float | None = None
+    # Visualization files that could not be written, or an earlier run's that
+    # could not be removed; write_manifest lists them under "errors".
+    write_failures: list[WriteFailure] = field(default_factory=list)
 
 
 def run_diff(
@@ -270,9 +284,11 @@ def run_diff(
     ``feeds/base/`` and ``feeds/new/``, each file's full diff in ``diffs/``
     and, with *id_matching*, each matched entity's IDs in ``id_matching/`` and
     the tables for drawing routes and shapes in ``analysis/``. A failure there
-    is traced and does not fail the diff. Write ``manifest.json`` with
-    :func:`gtfs_diff.visualization.manifest.write_manifest` once every other
-    file is written; an earlier run's manifest is removed at the start.
+    does not fail the diff; it is listed in ``write_failures``. Write
+    ``manifest.json`` with
+    :func:`gtfs_diff.visualization.manifest.write_manifest`, passing those,
+    once every other file is written; an earlier run's manifest is removed at
+    the start.
 
     *progress* is called as each step starts (see :data:`Progress`); a
     callback that raises is traced and ignored. *duckdb_memory_limit*, such as
@@ -330,16 +346,18 @@ def run_diff(
         id_matching_dir = Path(output_dir) / ID_MATCHING_DIR
         analysis_dir = Path(output_dir) / ANALYSIS_DIR
         (Path(output_dir) / MANIFEST_NAME).unlink(missing_ok=True)
-        for folder in PARQUET_DIRS:
-            _clear_parquet_files(Path(output_dir) / folder)
 
     report = _progress_reporter(progress)
     with (
+        collect_write_failures() as write_failures,
         memory_limit(duckdb_memory_limit),
         _open_feed(base_path, files) as base_handle,
         _open_feed(new_path, files) as new_handle,
         contextlib.ExitStack() as cleanup,
     ):
+        if generate_visualization_files:
+            for folder in PARQUET_DIRS:
+                _clear_parquet_files(Path(output_dir) / folder)
         base_openers = base_handle.openers
         new_openers = new_handle.openers
         all_files = sorted(set(base_openers) | set(new_openers))
@@ -465,7 +483,11 @@ def run_diff(
                 write_visualization_files(base_handle, new_handle, Path(output_dir))
             except Exception as exc:
                 reraise_out_of_memory(exc)
-                _trace(f"  could not generate visualization files ({exc!r})")
+                record_write_failure(
+                    Path(output_dir) / FEEDS_DIR,
+                    repr(exc),
+                    f"  could not generate visualization files ({exc!r})",
+                )
 
     # Restore a deterministic, file-name-sorted output order (independent of the
     # dependency-driven processing order).
@@ -531,6 +553,7 @@ def run_diff(
         new_identifiers=new_identifiers,
         id_matches=id_matches,
         duration_seconds=round(time.monotonic() - started, 2),
+        write_failures=write_failures,
     )
 
 
@@ -640,7 +663,13 @@ def _run_matching(
             )
     except Exception as exc:
         reraise_out_of_memory(exc)
-        _trace(f"  matching failed ({exc!r}) — diffing by ID")
+        message = f"  matching failed ({exc!r}) — diffing by ID"
+        # Its ID matching and analysis files are then missing.
+        folders = [d for d in (id_matching_dir, analysis_dir) if d is not None]
+        for folder in folders:
+            record_write_failure(folder, f"matching failed: {exc!r}", message)
+        if not folders:
+            _trace(message)
         return None, {"error": str(exc)}
     seconds = round(time.monotonic() - start, 2)
     _trace(f"  matching done in {seconds:.1f}s")

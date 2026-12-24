@@ -15,6 +15,7 @@ from gtfs_diff.diff.duckdb_backend import DUCKDB_TMPDIR_ENV
 from gtfs_diff.duckdb_connection import connect, memory_limit
 from gtfs_diff.engine import run_diff
 from gtfs_diff.visualization.manifest import MANIFEST_NAME, write_manifest
+from gtfs_diff.write_failures import WriteFailure
 from tests.helpers import write_zip
 
 STOPS = "stop_id,stop_name,stop_lat,stop_lon\n"
@@ -69,6 +70,7 @@ class TestManifest:
         manifest = json.loads(manifest_path.read_text())
         assert manifest["format_version"] == 1
         assert manifest["engine_version"] == gtfs_diff.__version__
+        assert manifest["errors"] == []
         others = [p for p in out.rglob("*") if p.is_file() and p != manifest_path]
         assert set(manifest["files"]) == {p.relative_to(out).as_posix() for p in others}
         assert {"diff.json", "diff.html", "diff.matching.json"} <= set(
@@ -84,6 +86,55 @@ class TestManifest:
                 assert "rows" not in entry
         newest = max(p.stat().st_mtime_ns for p in others)
         assert manifest_path.stat().st_mtime_ns >= newest
+
+    def test_lists_files_that_failed(self, tmp_path: Path, monkeypatch):
+        def fail(*_args):
+            raise RuntimeError("disk full")
+
+        monkeypatch.setattr("gtfs_diff.visualization.feeds._write_parquet", fail)
+        base, new = _feeds(tmp_path)
+        out = tmp_path / "out"
+        result = CliRunner().invoke(
+            main,
+            [
+                str(base),
+                str(new),
+                "--output-dir",
+                str(out),
+                "-o",
+                "diff.json",
+                "--generate-visualization-files",
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        assert "see errors in the manifest" in result.output
+        manifest = json.loads((out / MANIFEST_NAME).read_text())
+        assert {e["path"] for e in manifest["errors"]} == {
+            f"feeds/{side}/{name}.parquet"
+            for side, names in (
+                ("base", ["agency", "stops"]),
+                ("new", ["agency", "routes", "stops"]),
+            )
+            for name in names
+        }
+        assert all("disk full" in e["error"] for e in manifest["errors"])
+        assert "diff.json" in manifest["files"]
+        assert not any(f.startswith("feeds/") for f in manifest["files"])
+
+    def test_run_lists_failed_files(self, tmp_path: Path, monkeypatch):
+        base, new = _feeds(tmp_path)
+        out = tmp_path / "out"
+        run = run_diff(base, new, generate_visualization_files=True, output_dir=out)
+        assert run.write_failures == []
+
+        def fail(*_args):
+            raise RuntimeError("disk full")
+
+        monkeypatch.setattr("gtfs_diff.diff.full_diff._copy", fail)
+        run = run_diff(base, new, generate_visualization_files=True, output_dir=out)
+        assert [f.path for f in run.write_failures] == [out / "diffs" / "stops.parquet"]
+        assert "disk full" in run.write_failures[0].error
+        assert not (out / "diffs" / "stops.parquet").exists()
 
     def test_not_written_without_visualization_files(self, tmp_path: Path):
         base, new = _feeds(tmp_path)
@@ -124,6 +175,27 @@ class TestManifest:
             "report.json": {"bytes": 8},
         }
         assert not (out / (MANIFEST_NAME + ".tmp")).exists()
+
+    def test_failed_path_is_not_listed_as_a_file(self, tmp_path: Path):
+        out = tmp_path / "out"
+        (out / "diffs").mkdir(parents=True)
+        stale = out / "diffs" / "stops.parquet"
+        duckdb.sql(f"COPY (SELECT 1 AS a) TO '{stale}' (FORMAT parquet)")
+
+        write_manifest(
+            out,
+            failures=[
+                WriteFailure(stale, "could not remove"),
+                WriteFailure(out / "id_matching", "matching failed"),
+            ],
+        )
+
+        manifest = json.loads((out / MANIFEST_NAME).read_text())
+        assert manifest["files"] == {}
+        assert manifest["errors"] == [
+            {"path": "diffs/stops.parquet", "error": "could not remove"},
+            {"path": "id_matching", "error": "matching failed"},
+        ]
 
 
 class TestProgress:

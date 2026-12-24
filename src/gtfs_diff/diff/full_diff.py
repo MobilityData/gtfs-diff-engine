@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from ..duckdb_connection import connect, reraise_out_of_memory
-from ..tracing import _trace
+from ..write_failures import record_write_failure
 
 if TYPE_CHECKING:
     from collections.abc import Iterable
@@ -130,8 +130,8 @@ class FullDiffWriter:
         """Copy the collected rows, and the rows of each SQL select in *extra*
         (run on *con*, giving the same columns by name), to the Parquet file.
 
-        A failure is traced, leaves no Parquet file and returns ``None``, so
-        it never fails the diff.
+        A failure is recorded (see :mod:`gtfs_diff.write_failures`), leaves no
+        Parquet file and returns ``None``, so it never fails the diff.
         """
         self._out.close()
         types = ", ".join(f"{_lit(c)}: {_lit(t)}" for c, t in self.columns().items())
@@ -148,7 +148,11 @@ class FullDiffWriter:
                 _copy(con, query, self.target)
         except Exception as exc:
             reraise_out_of_memory(exc)
-            _trace(f"  could not write the full diff to {self.target} ({exc!r})")
+            record_write_failure(
+                self.target,
+                repr(exc),
+                f"  could not write the full diff to {self.target} ({exc!r})",
+            )
             with contextlib.suppress(OSError):
                 self.target.unlink()
             return None

@@ -11,7 +11,7 @@ from pathlib import Path
 
 from ..duckdb_connection import reraise_out_of_memory
 from ..geometry import encode_polyline, far_sections, simplify, sql_path
-from ..tracing import _trace
+from ..write_failures import record_write_failure
 
 ANALYSIS_DIR = "analysis"
 # Lines are simplified this much before they are encoded.
@@ -25,7 +25,7 @@ _NO_PAIRS = "(SELECT NULL::VARCHAR AS old_id, NULL::VARCHAR AS new_id WHERE fals
 
 def write_analysis_files(matcher, out_dir: Path) -> list[Path]:
     """Write ``shapes``, ``route_shapes`` and ``route_stops`` as Parquet in
-    *out_dir*. A file that cannot be written is traced and skipped. Returns
+    *out_dir*. A file that cannot be written is recorded and skipped. Returns
     the written paths."""
     con = matcher.con
     tables = {
@@ -45,7 +45,9 @@ def write_analysis_files(matcher, out_dir: Path) -> list[Path]:
             con.execute(f"COPY ({sql()}) TO {sql_path(str(target))} (FORMAT parquet)")
         except Exception as exc:
             reraise_out_of_memory(exc)
-            _trace(f"  could not write {target} ({exc!r})")
+            record_write_failure(
+                target, repr(exc), f"  could not write {target} ({exc!r})"
+            )
             with contextlib.suppress(OSError):
                 target.unlink()
             continue

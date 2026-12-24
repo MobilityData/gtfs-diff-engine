@@ -26,8 +26,8 @@ At the start of each run, `manifest.json` and the `.parquet` files in `diffs/`,
 they only hold the current run's files. Nothing else is touched: other files,
 subfolders and the rest of the output folder stay.
 
-A file that cannot be written is reported in the trace and skipped; the diff
-itself never fails because of these files.
+A file that cannot be written is skipped and the diff itself does not fail;
+`manifest.json` lists it under `errors`.
 
 ## feeds/
 
@@ -249,8 +249,8 @@ WHERE r.new_route_id = '10';
 ## manifest.json
 
 The CLI writes it after every other file. A reader that finds it can read
-every file it lists. It is written under another name and then renamed, so it
-is never half written.
+every file it lists; the run is complete when `errors` is empty. It is written
+under another name and then renamed, so it is never half written.
 
 ```json
 {
@@ -260,7 +260,10 @@ is never half written.
   "files": {
     "analysis/shapes.parquet": {"bytes": 35766, "rows": 537},
     "diff.json": {"bytes": 81234}
-  }
+  },
+  "errors": [
+    {"path": "feeds/new/attributions.parquet", "error": "IOException(...)"}
+  ]
 }
 ```
 
@@ -269,7 +272,7 @@ is never half written.
 | `format_version` | Goes up when this folder's layout or a file's columns change in a way readers must know about |
 | `engine_version` | The engine that wrote the folder |
 | `files` | Every file of the run, by path inside the output folder: the Parquet files above, the diff JSON (`-o`), the HTML report and the ID matching summary. `rows` is given for Parquet files only |
+| `errors` | What is missing, and why: a file that could not be written, an earlier run's file that could not be removed (not listed in `files`), or a folder when a whole step failed (`id_matching` and `analysis` when matching failed). Empty when the run is complete |
 
-A file that could not be written is not listed. When calling `run_diff`
-yourself, write your own files, then call
-`gtfs_diff.visualization.manifest.write_manifest(output_dir, [their paths])`.
+When calling `run_diff` yourself, write your own files, then call
+`gtfs_diff.visualization.manifest.write_manifest(output_dir, [their paths], run.write_failures)`.
